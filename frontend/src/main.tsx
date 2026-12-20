@@ -194,6 +194,10 @@ function App() {
   const [scores, setScores] = useState<Score[]>([]);
   const [search, setSearch] = useState("");
   const [instrument, setInstrument] = useState("");
+  const [libraryView, setLibraryView] = useState<"cards" | "table">(() => {
+    try { return localStorage.getItem("score-archive-library-view") === "table" ? "table" : "cards"; }
+    catch { return "cards"; }
+  });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -207,6 +211,10 @@ function App() {
     finally { setLoading(false); }
   };
   useEffect(() => { void refresh(); }, []);
+  useEffect(() => {
+    try { localStorage.setItem("score-archive-library-view", libraryView); }
+    catch { /* The view still works when browser storage is unavailable. */ }
+  }, [libraryView]);
   const filtered = scores.filter(s =>
     `${s.title} ${s.composer} ${s.instrument} ${s.tags}`.toLowerCase().includes(search.toLowerCase())
     && (!instrument || s.instrument === instrument));
@@ -254,9 +262,30 @@ function App() {
           <option value="">All instruments</option>
           {[...new Set(scores.map(s => s.instrument).filter(Boolean))].sort().map(i => <option key={i}>{i}</option>)}
         </select>
+        <div className="view-switch" role="group" aria-label="Library view">
+          <button aria-pressed={libraryView === "cards"} onClick={() => setLibraryView("cards")}>Cards</button>
+          <button aria-pressed={libraryView === "table"} onClick={() => setLibraryView("table")}>Table</button>
+        </div>
       </section>
       <div className="section-title"><span>{filtered.length} {filtered.length === 1 ? "score" : "scores"} in your library</span><span>NEWEST FIRST</span></div>
-      {loading ? <div className="empty">Loading your library…</div> : filtered.length ? <div className="grid">
+      {loading ? <div className="empty">Loading your library…</div> : filtered.length ? libraryView === "table" ?
+        <div className="score-table-scroll" role="region" aria-label="Scores table" tabIndex={0}>
+          <table className="score-table">
+            <caption className="visually-hidden">Scores in your library, newest first</caption>
+            <thead><tr>
+              <th scope="col">Title</th><th scope="col">Composer</th><th scope="col">Instrument</th>
+              <th scope="col">Tags</th><th scope="col">Pages</th><th scope="col">Actions</th>
+            </tr></thead>
+            <tbody>{filtered.map(score => <tr key={score.id}>
+              <th scope="row"><button className="score-table-title" onClick={() => setViewing(score)}>{score.title}</button></th>
+              <td>{score.composer || "Composer not specified"}</td>
+              <td>{score.instrument || "—"}</td>
+              <td><div className="tags">{parseTags(score.tags).map(tag => <TagChip key={tag} tag={tag} />)}</div></td>
+              <td className="score-table-pages">{score.prepared_pages?.length || score.pages}</td>
+              <td><button aria-label={`Edit ${score.title}`} onClick={() => { setError(""); setSelected(score); }}>Edit</button></td>
+            </tr>)}</tbody>
+          </table>
+        </div> : <div className="grid">
         {filtered.map((score, index) => <article className="score-card" key={score.id}>
           <button className={`cover cover-${index % 4}`} onClick={() => setViewing(score)} aria-label={`Open ${score.title}`}>
             <div className="staff"><span>𝄞</span><span>♪</span><span>♫</span><span>♩</span></div>

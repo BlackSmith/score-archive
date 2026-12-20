@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Switch between score cards and a table with title, composer, instrument, tags,
+  page count, and editing actions. Both views share search and instrument filters.
+- Remember the selected library view in the browser, with horizontal table
+  scrolling on narrow screens.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
