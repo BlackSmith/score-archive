@@ -11,3 +11,4 @@ android/.gradle/
 android/**/build/
 android/local.properties
 /ci-reports/
+*.local.yml

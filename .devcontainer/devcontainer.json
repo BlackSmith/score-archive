@@ -1,0 +1,20 @@
+{
+  "name": "ScoreArchive",
+  "remoteUser": "vscode",
+  "features": {
+    "ghcr.io/devcontainers/features/git:1": {}
+  },
+  "forwardPorts": [
+    5000
+  ],
+  "workspaceFolder": "/workspace",
+  "remoteEnv": {
+    "PATH": "/home/vscode/.opencode/bin:${containerEnv:PATH}"
+  },
+  "dockerComposeFile": [
+    "docker-compose.yml",
+    "docker-compose.local.yml"
+  ],
+  "service": "dev",
+  "shutdownAction": "stopCompose"
+}
