@@ -15,8 +15,62 @@
   uses local `eng+ces` language data, included in Docker. Manually edited metadata
   fields must never be overwritten by later OCR responses.
 - All project text is English unless explicitly requested otherwise.
+- `android/` is a native Java WebView client with app-private offline snapshots,
+  not a bundled backend. It loads a user-configured server (default `http://127.0.0.1:5000`
+  for `adb reverse tcp:5000 tcp:5000`). Application ID: `org.scorearchive.app`.
+- Android bundles `frontend/dist` under generated assets; rebuild the frontend
+  before Gradle. The tablet always serves packaged UI at
+  `https://offline.scorearchive.invalid`, not a real host. Native `ScoreTablet`
+  messages drive settings, capture, queue, downloads and merged `tablet-state`.
+  Local reader resources use `/tablet/files/` and `/tablet/prepared-pages/`.
+  Remote API calls use the configured server with restricted-origin backend CORS.
+  WebView permits HTTP for private backends, but blocks network resources outside
+  the configured server's `/api/`; packaged CSP forbids frames/remote scripts and
+  restricts network origins to that server. GET API resources stream through native
+  HTTP without redirects; browser API mutations use `redirect: "error"`.
+- Tablet availability is probed automatically. Merge by document ID; online shows
+  the union of server/local snapshots and offline only snapshots. Local file/page
+  IDs are retained for offline reading, while online metadata can be fresher.
+- Tablet sidebar keeps Settings near the bottom; upload-photo count is plain
+  status information alongside connection state, not a navigation item.
+  Cards are compact and local-download actions are icon-only with accessible labels.
+- `OfflineStore` commits complete original/prepared snapshots via atomic manifest
+  pointers, partitioned by exact server URL. Camera drafts survive activity
+  recreation; pending multipart uploads keep their original destination and UUID.
+  Backend `upload_receipts` records the successful response in the creation
+  transaction, before duplicate detection on retries. Deploy backend with APK.
+- Foreground upload retry is 10 seconds; `UploadService` uses network-constrained
+  persistent Android JobScheduler jobs for background retry (OS-delayed). No
+  service wake lock or permanent screen-awake setting is used.
+- JobScheduler connectivity constraints require `ACCESS_NETWORK_STATE` on the
+  tested Android 15 tablet. Integrated CameraX capture requires runtime CAMERA
+  permission, but no broad storage permission. Draft photos stay app-private.
+- Draft/queue handoffs use `offline-store/handoff.json` and recovery before sync.
+  Draft preferences use Android's `MainActivity` preference file; keep that name
+  consistent with `OfflineStore` if the activity is ever renamed.
+- CameraX `CaptureActivity` keeps continuous preview and a thumbnail strip.
+  Next score/Finish queue the current work with an automatic temporary title;
+  Back preserves the unfinished work. Complete-JPEG checks prevent interrupted
+  retakes from replacing saved pages. Upload networking must not hold `queueLock`;
+  active uploads reject edit/delete while other drafts remain usable.
+- Photo previews use a bounded custom Dialog with a weighted image and a compact
+  action row, not fixed-height AlertDialog panels that can leave a large blank area.
+- Android builds use JDK 17, Gradle wrapper 8.11.1, AGP 8.9.3, SDK 35, min SDK 26.
+  Native Reading mode keeps the foreground screen awake independently of web
+  wake-lock support; Back restores the system bars.
+- Physical Lenovo TB372FC (Android 15/API 35) supports the reader's web
+  fullscreen and wake lock over USB-forwarded localhost, as well as native
+  Reading mode. This does not establish wake-lock support over plain LAN HTTP.
 
 ## Environment
+
+- `.github/workflows/ci.yml` gates publication on backend/frontend, Android custom
+  instrumentation, workflow validation and a Docker/PostgreSQL smoke test. GHCR
+  publishing is manual opt-in on main/version tags, not automatic on PRs/pushes.
+- The custom Android instrumentation runner uses finish code `-1` for success;
+  `adb` exit status alone is not a test result. CI checks the explicit result line.
+- `.github/compose.ci.yml` overrides production Compose for a disposable project;
+  `scripts/ci/container_smoke.py` refuses non-empty archives before seeding fixtures.
 
 - Dev Container service hostname is `dev`; intended application port is 5000.
 - Shared Chromium service is `chromium4devcontainer:9223`.

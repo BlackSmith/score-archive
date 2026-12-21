@@ -1,0 +1,19 @@
+# Override the production stack only for disposable CI runs.
+services:
+  app:
+    image: ${CI_IMAGE:?Set CI_IMAGE to the locally built image}
+    ports: !override
+      - "127.0.0.1:5000:5000"
+    restart: "no"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=3).close()"
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+  db:
+    restart: "no"

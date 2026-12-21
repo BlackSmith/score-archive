@@ -1,6 +1,9 @@
 import importlib
 import io
 import json
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pymupdf
 import pytest
@@ -28,6 +31,21 @@ def image(color):
     stream = io.BytesIO()
     Image.new("RGB", (50, 80), color).save(stream, "JPEG")
     return stream.getvalue()
+
+
+def test_packaged_tablet_cors(client):
+    origin = "https://offline.scorearchive.invalid"
+    response = client.get("/api/documents", headers={"Origin": origin})
+    assert response.headers["access-control-allow-origin"] == origin
+    response = client.options("/api/documents/example", headers={
+        "Origin": origin,
+        "Access-Control-Request-Method": "PATCH",
+        "Access-Control-Request-Headers": "content-type",
+    })
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin
+    response = client.get("/api/documents", headers={"Origin": "https://untrusted.example"})
+    assert "access-control-allow-origin" not in response.headers
 
 
 def test_upload_edit_and_original(client):
@@ -184,4 +202,76 @@ def test_original_duplicate_still_rejected_with_different_recipe(client):
     response = client.post("/api/documents", files={"files": ("rotated.jpg", content)},
                            data={"preparation": json.dumps([{"enabled": True, "pages": [{"page": 0, "rotation": 90}]}])})
     assert response.status_code == 409
+    assert len(client.get("/api/documents").json()) == 1
+
+
+def test_upload_receipt_replays_original_response(client):
+    upload_id = str(uuid.uuid4())
+    files = [("files", ("one.jpg", image("white"))),
+             ("files", ("two.jpg", image("black")))]
+    data = {"client_upload_id": upload_id, "title": "Original title"}
+    first = client.post("/api/documents", files=files, data=data)
+    assert first.status_code == 201
+    assert len(first.json()) == 2
+    assert client.patch(f"/api/documents/{first.json()[0]['id']}",
+                        json={"title": "Edited"}).status_code == 200
+    # Retry precedes duplicate checks and returns the original, immutable receipt.
+    retry = client.post("/api/documents", files=files, data=data)
+    assert retry.status_code == 201
+    assert retry.json() == first.json()
+    # The UUID, not payload identity, defines the receipt scope.
+    changed = client.post("/api/documents",
+                          files={"files": ("changed.jpg", image("red"))},
+                          data={"client_upload_id": upload_id, "title": "Changed"})
+    assert changed.status_code == 201
+    assert changed.json() == first.json()
+    assert len(client.get("/api/documents").json()) == 2
+
+
+@pytest.mark.parametrize("upload_id", ["invalid", "x" * 1000, "0" * 36])
+def test_invalid_upload_id_is_rejected(client, upload_id):
+    result = client.post("/api/documents", files={"files": ("score.jpg", image("white"))},
+                         data={"client_upload_id": upload_id})
+    assert result.status_code == 422
+    assert client.get("/api/documents").json() == []
+
+
+def test_failed_upload_does_not_claim_receipt(client):
+    upload_id = str(uuid.uuid4())
+    result = client.post("/api/documents", files=[
+        ("files", ("good.jpg", image("white"))), ("files", ("bad.jpg", b"invalid"))
+    ], data={"client_upload_id": upload_id})
+    assert result.status_code == 422
+    import backend.app
+    with backend.app.Session(backend.app.engine) as db:
+        assert db.get(backend.app.UploadReceipt, upload_id) is None
+    result = client.post("/api/documents", files={"files": ("good.jpg", image("white"))},
+                         data={"client_upload_id": upload_id})
+    assert result.status_code == 201
+    assert len(client.get("/api/documents").json()) == 1
+
+
+def test_concurrent_upload_retries_create_one_document(client, monkeypatch):
+    import backend.app
+    barrier = Barrier(2)
+    original_get = backend.app.Session.get
+
+    def synchronized_get(self, entity, ident, **kwargs):
+        result = original_get(self, entity, ident, **kwargs)
+        if entity is backend.app.UploadReceipt and result is None:
+            barrier.wait(timeout=10)
+        return result
+
+    monkeypatch.setattr(backend.app.Session, "get", synchronized_get)
+    upload_id = str(uuid.uuid4())
+    content = image("blue")
+
+    def submit(_):
+        return client.post("/api/documents", files={"files": ("score.jpg", content)},
+                           data={"client_upload_id": upload_id})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, range(2)))
+    assert [result.status_code for result in results] == [201, 201]
+    assert results[0].json() == results[1].json()
     assert len(client.get("/api/documents").json()) == 1

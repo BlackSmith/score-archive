@@ -7,3 +7,7 @@ frontend/*.tsbuildinfo
 data/
 tmp/
 .env
+android/.gradle/
+android/**/build/
+android/local.properties
+/ci-reports/

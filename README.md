@@ -1,9 +1,64 @@
 # Score Archive
 
-A personal sheet-music library for desktop and tablet. This first milestone includes
-PDF/image uploads, duplicate detection, metadata editing, search, instrument filters,
-and a fullscreen reader with tap/keyboard page turning and screen wake lock.
-Imports support non-destructive page preparation and local OCR metadata suggestions.
+A personal sheet-music archive for desktop and Android tablets. Keep your original
+PDFs and scans, prepare readable pages, and take your selected scores offline.
+
+[Quick start](#run-on-your-nas) · [Android app](#android-apk) ·
+[Development](#development) · [CI and images](#github-actions)
+
+## Features
+
+- **Organize your library:** cards or a table, title/composer search, instrument
+  filters, reusable colored tags and duplicate detection.
+- **Preserve originals:** imported files remain byte-for-byte unchanged; rotations,
+  crops, spread splits and cleaned pages are stored separately.
+- **Read comfortably:** tap to turn pages, switch between original/prepared
+  versions, and enter fullscreen with supported screen-awake behavior.
+- **Prepare scans:** respect EXIF orientation, rotate, crop, split photographed
+  spreads, and suggest title/composer with local Tesseract OCR.
+- **Use Android online or offline:** one library combines server and downloaded
+  scores automatically, with availability indicators and local-copy controls.
+- **Capture without interruptions:** continuous camera preview, page thumbnails,
+  removal/retakes and explicit score boundaries without metadata prompts.
+- **Upload later:** app-private drafts and a persistent, server-bound queue retain
+  photos across restarts and retry interrupted transfers without duplicate imports.
+
+> **Private-network application:** authentication is not implemented. Do not expose
+> the server directly to the Internet. Use a trusted network and trusted HTTPS.
+
+## Screenshots
+
+### Desktop library
+
+Compact score cards with shared search and filtering; a table view is also available.
+
+![Desktop score library with compact cards and search](docs/screenshots/desktop-library.png)
+
+### Sheet reader
+
+Original/prepared versions, page navigation and fullscreen reading.
+
+![Prepared sheet music in the reader with page controls](docs/screenshots/score-reader.png)
+
+### Android library
+
+Downloaded/online-only indicators, icon-only local-copy actions and sidebar status.
+Captured on a Lenovo tablet running Android app 0.3.1.
+
+<img src="docs/screenshots/tablet-library.png" alt="Android tablet library with downloaded scores, Settings and connection status" width="560">
+
+Screenshots show the development library; its scores are not bundled with the app.
+
+## Stack
+
+| Component | Technology |
+| --- | --- |
+| Web UI | React, TypeScript, Vite and PDF.js |
+| Server | FastAPI, SQLAlchemy and local Tesseract OCR |
+| Storage | PostgreSQL in Docker; SQLite for development; originals stored outside the database |
+| Android | Java, WebView, CameraX and app-private offline snapshots |
+
+Build and deployment checks are described in [CI documentation](docs/ci.md).
 
 ## Run on your NAS
 
@@ -13,7 +68,7 @@ Create `.env` with `POSTGRES_PASSWORD=<a strong password>`, then run:
 docker compose up --build -d
 ```
 
-Open `http://<server>:5000`. This milestone has **no authentication**: use only on
+Open `http://<server>:5000`. The server has **no authentication**: use only on
 a trusted private network, and do not expose port 5000 to the Internet. Device
 fullscreen support varies. Wake lock requires a supported browser and a secure
 context (HTTPS or localhost). For actual tablet use, terminate trusted HTTPS at
@@ -45,6 +100,28 @@ For frontend hot reload, run `npm run dev` in `frontend`; Vite proxies `/api` to
 port 5000.
 
 Run API tests with `.venv/bin/python -m pytest backend/tests`.
+
+## GitHub Actions
+
+The [CI workflow](.github/workflows/ci.yml) runs backend tests, frontend typecheck
+and build, Android build/lint/emulator tests, and a Docker/PostgreSQL smoke test.
+Build artifacts include debug APKs, test reports and a loadable Docker image.
+GHCR publishing for amd64/arm64 is an explicit manual option, never a pull-request
+side effect. See [CI documentation](docs/ci.md) for setup, image tags and signing limits.
+
+## Android APK
+
+An Android client is available in [`android/`](android/README.md), with build,
+USB installation, and server-connection instructions. It uses the same server
+and archive as the web app. It includes a native multi-file picker, configurable
+server address, and fullscreen reading mode that keeps the screen awake.
+One library automatically combines online and downloaded scores, with per-score
+download indicators and availability filters. Connection settings, continuous
+camera capture are in the sidebar, with Settings and photo-counted upload status
+at the bottom.
+Camera thumbnails can be reviewed, removed or retaken offline; **Next score**
+separates works without requiring metadata before capture. Queued pages upload
+when their server becomes reachable. See the Android guide for storage and retry behavior.
 
 ## Import behavior
 
@@ -93,8 +170,9 @@ are not implemented.
 
 ## Next milestones
 
-Collections/setlists, offline downloads/PWA, archive export and backup tooling,
+Collections/setlists, browser offline/PWA, archive export and backup tooling,
 authentication, advanced photography enhancements, and background OMR to MusicXML/MIDI
-are not implemented in this first milestone.
+are not implemented. Offline downloads and queued camera uploads are currently
+available only in the Android app.
 
 The UI is currently English. Test material in `tmp/` is not bundled into the image.

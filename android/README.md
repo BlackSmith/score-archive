@@ -1,0 +1,149 @@
+# Android app
+
+Score Archive's Android app connects to the existing server and includes a bundled
+reader for downloaded scores. It does not bundle the Python backend or OCR engine.
+Android 8.0 (API 26) or newer and an up-to-date Android System WebView are required.
+
+## Build
+
+Install JDK 17 and the Android SDK, including platform 35 and build-tools 35.0.0.
+Set `JAVA_HOME` and `ANDROID_HOME` to their installation directories, then run:
+
+```sh
+cd frontend
+npm ci
+npm run build
+cd ..
+cd android
+./gradlew assembleDebug lintDebug
+```
+
+The Android build copies `frontend/dist` into APK assets. Rebuild the frontend
+before building the APK whenever its source changes.
+
+The installable, debug-signed APK is
+`app/build/outputs/apk/debug/app-debug.apk`. The application ID is
+`org.scorearchive.app`. The Gradle wrapper downloads Gradle 8.11.1 on first use.
+Build artifacts, the local SDK path, and SDK tools are not committed.
+
+This is a test build, not a Play Store release. A production release needs a
+privately managed signing key and release-signing configuration. Keep the same
+signing key for future updates; do not commit signing keys. WebView debugging
+is enabled only in debug builds.
+
+## Install and test over USB
+
+Enable USB debugging and authorize the computer on the unlocked tablet.
+Build and run the web frontend/backend as described in the root README, then:
+
+```sh
+adb devices
+adb reverse tcp:5000 tcp:5000
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n org.scorearchive.app/.MainActivity
+```
+
+The initial server address is `http://127.0.0.1:5000`. It reaches the computer
+only while the USB connection and ADB reverse mapping are active. Run these
+commands from the repository root; the server must listen on port 5000.
+
+## Use without USB
+
+Open **Settings** in the left menu and enter your server's root URL, for example
+`https://scores.example.com` or `http://192.168.1.50:5000`. Connect the tablet to
+a network that can reach that server. The address is remembered on the device.
+Subdirectory deployments are not supported because the web client uses
+root-relative API paths.
+
+HTTPS with a trusted certificate is recommended. HTTP is allowed for USB testing
+and trusted private networks only. Certificate validation is not bypassed. The
+server currently has no authentication; do not expose it directly to the Internet.
+Changing the server address does not move or synchronize archives.
+
+## Controls
+
+- **Settings** in the left menu configures the archive server.
+- There are no Online/Offline mode buttons: the single library automatically
+  combines server and downloaded scores when connected, and shows downloaded
+  scores alone when the server is unavailable.
+- **Photograph scores** opens the camera. **Settings** is at the bottom of the
+  sidebar, above the connection and upload information.
+- **Upload queue** is a non-interactive status showing the number of individual
+  photos ready to upload, including photos queued for another server.
+- On narrow screens, **Menu** exposes the same navigation.
+- Library search, Cards/Table, metadata, preparation, and the reader are the same
+  UI as on desktop. The tablet always loads its packaged UI; online API calls
+  require the matching backend's restricted tablet-origin CORS support.
+- The import control opens Android's document picker and supports multiple PDFs
+  or images. Grant access only to the documents you want to import.
+- **Start playing** hides the system bars and keeps the screen awake while the
+  reader is in the foreground. **End playing** or Android **Back** leaves
+  fullscreen. The app does not force the screen awake in the background.
+- Original-file downloads are handed to an installed browser. That browser must
+  also be able to reach the configured server.
+- Server availability is checked automatically, not inferred merely from Wi-Fi
+  connectivity. Reinstalling cannot repair an unavailable server.
+
+## Offline reading
+
+1. While connected, tap the download-arrow icon on a score card or table row.
+2. Its **Downloaded** icon confirms that the local copy is available. The same
+   library works without USB, a network connection, or a running server,
+   including after an app restart.
+3. Use search, Cards/Table, original/prepared versions, page turning and fullscreen
+   as usual. Offline metadata editing and existing-score preparation are disabled.
+
+Downloads include every original file and prepared page from the selected score.
+They are snapshots, not automatically refreshed mirrors. To refresh one, remove
+its local copy and download it again. Each snapshot is limited to 500 MB.
+The trash icon (**Remove local copy**) frees local storage without deleting anything from the
+server. The score remains in the online library and is hidden when disconnected.
+Availability filters select all scores, downloaded scores, or server-only scores.
+
+Downloads belong to their exact configured server URL. Switching servers does
+not mix their libraries. Using another address for the same server creates a
+separate local library.
+
+## Photographing scores and uploading later
+
+- Tap **Photograph scores** to open the integrated CameraX camera immediately.
+  Grant camera access when first prompted. No title, author or connection is
+  required before taking pictures.
+- Each shutter press adds another full-resolution page without a confirmation
+  dialog. A horizontal thumbnail strip stays below the live preview.
+- Tap a thumbnail to preview, remove or retake that page; cancelling a retake
+  preserves the previous image. Original image bytes are not transformed.
+- Pages belong to one score until **Next score** queues them and starts a new
+  score without leaving the camera. **Finish** queues the current score and
+  returns to the library. Names are generated from the capture time and can be
+  edited online later; automatic musical-work boundary detection is not assumed.
+- Android **Back** keeps the unfinished draft across restarts. Open
+  **Photograph scores** again to resume it.
+- The sidebar's **Upload queue** status counts queued photographs, not scores.
+  Review, remove or retake unwanted pages in the camera before finishing a score.
+- A queued score keeps its original server address even if **Settings** changes.
+  Photos are retained until a valid server success response. Network/server
+  errors keep the whole job for retry.
+- The open library retries every 10 seconds. Android's network-constrained job
+  scheduler also retries in the background and after reboot; Android battery,
+  network and force-stop restrictions can delay execution. Reopening the library
+  restarts foreground retry checks. Connectivity must reach the
+  destination backend, not merely the Internet.
+- Upload retry IDs are durably recorded by the backend to prevent a lost response
+  from creating a second score. Deploy the matching backend version with this APK.
+  Other file-duplicate errors remain visible for review.
+
+Limits are 100 photos, 100 MB per photo and 250 MB per upload. Drafts, pending
+photos and downloads are private app data, not Android Gallery items. Uninstalling
+or clearing app storage deletes them; they are not an external backup.
+
+## Device storage tests
+
+```sh
+./gradlew assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w org.scorearchive.app.test/org.scorearchive.app.OfflineStoreInstrumentation
+```
+
+The instrumentation uses an isolated private directory and a local HTTP fixture,
+never the real archive.

@@ -4,6 +4,28 @@
 
 ### Added
 
+- Screenshot-led README with feature overview, architecture and desktop/tablet examples.
+- GitHub Actions for backend tests, frontend builds, Android lint/emulator tests,
+  and Docker/PostgreSQL smoke tests including persistence after app restart.
+- Downloadable CI artifacts and opt-in multi-platform GHCR publishing with SBOM
+  and provenance, pinned actions and restricted job permissions.
+- Compact score cards and accessible icon-only local-download actions, with
+  Settings and non-interactive upload status at the bottom of the tablet sidebar.
+- Space-efficient photo preview with a bounded action strip and camera action icons.
+- Unified tablet library with automatic server availability, per-score download
+  indicators, local-storage actions, availability filters and sidebar navigation.
+- Integrated camera with continuous page capture, a thumbnail strip, page
+  preview/removal/retakes and explicit score boundaries without metadata prompts.
+- Packaged-tablet API transport with restricted-origin CORS and upload-photo counts.
+- Android offline score snapshots with bundled reading UI, original/prepared
+  pages, server-isolated storage and explicit local-copy removal.
+- Persistent camera drafts with page preview, removal and retakes, plus a durable
+  server-bound upload queue and foreground/background connection retries.
+- Backend upload receipts for idempotent retries after interrupted connections.
+- Android APK client with a configurable archive server, native document picker,
+  and immersive reading mode with foreground screen-awake support.
+- Reproducible Gradle Android build and instructions for USB installation and
+  switching to a network server.
 - Switch between score cards and a table with title, composer, instrument, tags,
   page count, and editing actions. Both views share search and instrument filters.
 - Remember the selected library view in the browser, with horizontal table

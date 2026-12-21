@@ -4,6 +4,8 @@ import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { ComposerInput, parseTags, TagChip, TagsInput, uniqueValues } from "./MetadataInputs";
 import { ImportForm } from "./ImportForm";
+import { Icon } from "./Icon";
+import { apiFetch, apiUrl, isTablet, setTabletServer, tabletAction, TabletState } from "./tablet";
 import "./style.css";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -13,12 +15,13 @@ type Score = {
   id: string; title: string; composer: string; instrument: string;
   tags: string; notes: string; pages: number; size: number; files: Source[];
   prepared_pages: { id: string; source_file_id: string; source_page: number; side: string }[];
+  local_available?: boolean; remote_available?: boolean;
 };
 type WakeLock = { release: () => Promise<void>; addEventListener: (name: string, fn: () => void) => void };
 const wakeAPI = navigator as Navigator & { wakeLock?: { request: (kind: "screen") => Promise<WakeLock> } };
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
+  const response = await apiFetch(url, init);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (${response.status}).`);
@@ -27,6 +30,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
+  const sourceUrl = (kind: "files" | "prepared-pages", id: string) =>
+    isTablet && score.local_available ? `/tablet/${kind}/${id}` : apiUrl(`/api/${kind}/${id}`);
   const [version, setVersion] = useState(score.prepared_pages?.length ? "prepared" : "original");
   const [page, setPage] = useState(0);
   const [error, setError] = useState("");
@@ -41,17 +46,28 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
   const lastPreparedPage = useRef(0);
   const originals = score.files.flatMap(file =>
     Array.from({ length: file.pages }, (_, index) => ({
-      file, number: index + 1, url: `/api/files/${file.id}`, sourceFile: file.id, sourcePage: index,
+      file, number: index + 1, url: sourceUrl("files", file.id), sourceFile: file.id, sourcePage: index,
     }))
   );
   const prepared = (score.prepared_pages || []).map(sheet => ({
     file: { id: sheet.id, media_type: "image/png", filename: "", pages: 1, size: 0 },
-    number: 1, url: `/api/prepared-pages/${sheet.id}`,
+    number: 1, url: sourceUrl("prepared-pages", sheet.id),
     sourceFile: sheet.source_file_id, sourcePage: sheet.source_page,
   }));
   const pages = version === "prepared" ? prepared : originals;
   const current = pages[page];
   const move = (delta: number) => setPage(p => Math.max(0, Math.min(pages.length - 1, p + delta)));
+  useEffect(() => {
+    const ended = () => {
+      setPlaying(false);
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    };
+    window.addEventListener("tablet-reading-ended", ended);
+    return () => {
+      window.removeEventListener("tablet-reading-ended", ended);
+      if (isTablet) tabletAction("endReading");
+    };
+  }, []);
 
   useEffect(() => () => {
     pdfTasks.current.forEach(task => { void task.destroy(); });
@@ -146,12 +162,14 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
 
   async function startPlaying() {
     setPlaying(true); setNotice("");
+    if (isTablet) tabletAction("reading", score.id);
     try {
       if (!document.fullscreenElement && root.current?.requestFullscreen) await root.current.requestFullscreen();
       else if (!document.fullscreenElement) setNotice("Fullscreen is unavailable in this browser.");
     } catch { setNotice("Fullscreen was not allowed. The reading view is still active."); }
   }
   async function close() {
+    if (isTablet) tabletAction("endReading");
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
     onClose();
   }
@@ -159,6 +177,7 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
     <header className="viewer-bar">
       <button onClick={() => void close()}>← Library</button>
       <span className="viewer-title">{score.title}</span>
+      {isTablet && <span className="awake" role="status">{score.local_available ? "Downloaded" : "Online only"}</span>}
       {prepared.length > 0 && <select aria-label="Score version" value={version} onChange={event => {
         const next = event.target.value === "prepared" ? prepared : originals;
         let index = next.findIndex(sheet => sheet.sourceFile === current.sourceFile && sheet.sourcePage === current.sourcePage);
@@ -172,12 +191,12 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
       <span className="page-count">{page + 1} / {pages.length}</span>
       {awake && <span className="awake">Screen awake</span>}
       {!playing ? <button className="accent" onClick={() => void startPlaying()}>Start playing ↗</button>
-        : <button onClick={() => { setPlaying(false); if (document.fullscreenElement) void document.exitFullscreen(); }}>End playing</button>}
+        : <button onClick={() => { setPlaying(false); if (isTablet) tabletAction("endReading"); if (document.fullscreenElement) void document.exitFullscreen(); }}>End playing</button>}
     </header>
     {notice && <div className="viewer-notice" role="status">{notice}</div>}
     <div className="sheet">
       {loading && <span className="loading" role="status">Loading page…</span>}
-      {error ? <div role="alert">{error} <a href={`/api/files/${current.sourceFile}`} target="_blank" rel="noreferrer">Open original</a></div>
+      {error ? <div className="reader-error" role="alert">{error} <button onClick={() => void close()}>Return to library</button> <a href={sourceUrl("files", current.sourceFile)} target="_blank" rel="noreferrer">Open original</a></div>
         : <canvas ref={canvas} aria-label={`Page ${page + 1} of ${score.title}`} />}
       <button className="turn previous" aria-label="Previous page" disabled={page === 0} onClick={() => move(-1)} />
       <button className="turn next" aria-label="Next page" disabled={page === pages.length - 1} onClick={() => move(1)} />
@@ -192,6 +211,10 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
 
 function App() {
   const [scores, setScores] = useState<Score[]>([]);
+  const [tablet, setTablet] = useState<TabletState<Score>>({ server: "", online: false, documents: [], pendingPhotos: 0 });
+  const [availability, setAvailability] = useState("all");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const offline = isTablet && !tablet.online;
   const [search, setSearch] = useState("");
   const [instrument, setInstrument] = useState("");
   const [libraryView, setLibraryView] = useState<"cards" | "table">(() => {
@@ -206,21 +229,40 @@ function App() {
   const [viewing, setViewing] = useState<Score | null>(null);
   const [saving, setSaving] = useState(false);
   const refresh = async () => {
+    if (isTablet) { tabletAction("refresh"); return; }
     try { setScores(await request<Score[]>("/api/documents")); }
     catch (e) { setError((e as Error).message); }
     finally { setLoading(false); }
   };
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => {
+    if (!isTablet) { void refresh(); return; }
+    const receive = (event: Event) => {
+      const state = (event as CustomEvent<TabletState<Score>>).detail;
+      setTabletServer(state.server);
+      setTablet(state);
+      setScores(state.documents);
+      setError(state.error || "");
+      setLoading(false);
+      if (!state.online) { setShowUpload(false); setSelected(null); setAvailability(value => value === "server" ? "all" : value); }
+    };
+    window.addEventListener("tablet-state", receive);
+    tabletAction("refresh");
+    const timer = window.setInterval(() => tabletAction("refresh"), 15_000);
+    return () => { window.removeEventListener("tablet-state", receive); window.clearInterval(timer); };
+  }, []);
   useEffect(() => {
     try { localStorage.setItem("score-archive-library-view", libraryView); }
     catch { /* The view still works when browser storage is unavailable. */ }
   }, [libraryView]);
   const filtered = scores.filter(s =>
     `${s.title} ${s.composer} ${s.instrument} ${s.tags}`.toLowerCase().includes(search.toLowerCase())
-    && (!instrument || s.instrument === instrument));
+    && (!instrument || s.instrument === instrument)
+    && (!isTablet || (s.local_available || tablet.online && s.remote_available))
+    && (!isTablet || availability === "all" || (availability === "downloaded" ? s.local_available : !s.local_available && s.remote_available)));
   const composers = uniqueValues(scores.map(score => score.composer)).sort((a, b) => a.localeCompare(b));
   const tagSuggestions = uniqueValues(scores.flatMap(score => parseTags(score.tags))).sort((a, b) => a.localeCompare(b));
   async function upload(data: FormData) {
+    if (offline) return;
     setUploading(true); setError("");
     try {
       await request("/api/documents", { method: "POST", body: data });
@@ -229,7 +271,9 @@ function App() {
     finally { setUploading(false); }
   }
   async function save(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setSaving(true); setError("");
+    event.preventDefault();
+    if (offline) return;
+    setSaving(true); setError("");
     const data = Object.fromEntries(new FormData(event.currentTarget));
     try {
       await request(`/api/documents/${selected!.id}`, {
@@ -239,29 +283,52 @@ function App() {
     } catch (e) { setError((e as Error).message); }
     finally { setSaving(false); }
   }
-  if (viewing) return <Viewer score={viewing} onClose={() => setViewing(null)} />;
-  return <div className="app">
+  const status = (score: Score) => isTablet && <span className={`download-status ${score.local_available ? "downloaded" : ""}`}><span aria-hidden="true">{score.local_available ? "↓" : "☁"}</span> {score.local_available ? "Downloaded" : "Online only"}</span>;
+  const localActions = (score: Score) => isTablet && <div className="local-actions" aria-label={`Local storage for ${score.title}`}>
+    {score.local_available
+      ? <button className="icon-button" disabled={tablet.busy} onClick={() => tabletAction("remove", score.id)}
+          title="Remove local copy" aria-label={`Remove local copy of ${score.title}`}><Icon name="trash" /></button>
+      : <button className="icon-button" disabled={!tablet.online || !score.remote_available || tablet.busy}
+          onClick={() => tabletAction("download", score.id)} title={tablet.busy ? "Downloading…" : "Download for offline reading"}
+          aria-label={`Download ${score.title}`}><Icon name="download" /></button>}
+  </div>;
+  if (viewing) return <Viewer score={viewing} onClose={() => { setViewing(null); if (isTablet) void refresh(); }} />;
+  return <div className={`app ${isTablet ? "tablet-app" : ""}`}>
     <aside className="sidebar">
       <a className="brand" href="/">𝄞 <span>Score Archive<small>YOUR PERSONAL MUSIC LIBRARY</small></span></a>
+      {isTablet && <button className="tablet-menu-toggle" aria-expanded={menuOpen} aria-controls="tablet-navigation" onClick={() => setMenuOpen(open => !open)}>☰ Menu</button>}
       <div className="nav-label">WORKSPACE</div>
       <div className="nav-active">▤ <span>All scores</span><b>{scores.length}</b></div>
+      {isTablet && <nav id="tablet-navigation" className={`tablet-navigation ${menuOpen ? "is-open" : ""}`} aria-label="Tablet">
+        <button onClick={() => tabletAction("photos")}><Icon name="camera" />Photograph scores</button>
+      </nav>}
       <div className="sidebar-note">A place for your music.<br />Ready for your next rehearsal.</div>
-      <div className="local-badge"><i /> Personal archive <small>Stored on your server</small></div>
+      <div className="sidebar-bottom">
+        {isTablet && <button className="settings-link" onClick={() => tabletAction("settings")}><Icon name="settings" />Settings</button>}
+        {isTablet && <div className="upload-status" role="status" aria-label={`${tablet.pendingPhotos} photos ready to upload`}>
+          <Icon name="upload" /><span>Upload queue</span><b>{tablet.pendingPhotos}</b>
+        </div>}
+        <div className="local-badge" role="status"><i /> {isTablet ? tablet.online ? "Connected" : "Offline" : "Personal archive"} <small>{isTablet ? tablet.online ? "Server and downloaded scores" : "Downloaded on this device" : "Stored on your server"}</small></div>
+      </div>
     </aside>
     <main>
       <div className="topline">LIBRARY <span> / </span> ALL SCORES</div>
       <header className="heading">
         <div><p className="eyebrow">YOUR COLLECTION, IN HARMONY</p><h1>All scores<span>.</span></h1>
           <p className="muted">Find your music. Pick up where inspiration begins.</p></div>
-        <button className="accent" onClick={() => { setError(""); setShowUpload(true); }}>＋ Add scores</button>
+        {!offline && <button className="accent" onClick={() => { setError(""); setShowUpload(true); }}>＋ Add scores</button>}
       </header>
-      {error && <div className="error" role="alert">{error}<button onClick={() => setError("")} aria-label="Dismiss error">×</button></div>}
+      {error && <div className="error" role="alert">{error}<button onClick={() => { setError(""); if (isTablet) tabletAction("refresh"); }} aria-label="Dismiss error">×</button></div>}
       <section className="toolbar">
         <label className="search"><span>⌕</span><input aria-label="Search scores" placeholder="Search title, composer, or tag…" value={search} onChange={e => setSearch(e.target.value)} /></label>
         <select aria-label="Filter by instrument" value={instrument} onChange={e => setInstrument(e.target.value)}>
           <option value="">All instruments</option>
           {[...new Set(scores.map(s => s.instrument).filter(Boolean))].sort().map(i => <option key={i}>{i}</option>)}
         </select>
+        {isTablet && <select aria-label="Filter by availability" value={availability} onChange={event => setAvailability(event.target.value)}>
+          <option value="all">All scores</option><option value="downloaded">Downloaded</option>
+          {tablet.online && <option value="server">Server only</option>}
+        </select>}
         <div className="view-switch" role="group" aria-label="Library view">
           <button aria-pressed={libraryView === "cards"} onClick={() => setLibraryView("cards")}>Cards</button>
           <button aria-pressed={libraryView === "table"} onClick={() => setLibraryView("table")}>Table</button>
@@ -274,7 +341,7 @@ function App() {
             <caption className="visually-hidden">Scores in your library, newest first</caption>
             <thead><tr>
               <th scope="col">Title</th><th scope="col">Composer</th><th scope="col">Instrument</th>
-              <th scope="col">Tags</th><th scope="col">Pages</th><th scope="col">Actions</th>
+              <th scope="col">Tags</th><th scope="col">Pages</th>{isTablet && <th scope="col">Availability</th>}<th scope="col">Actions</th>
             </tr></thead>
             <tbody>{filtered.map(score => <tr key={score.id}>
               <th scope="row"><button className="score-table-title" onClick={() => setViewing(score)}>{score.title}</button></th>
@@ -282,7 +349,8 @@ function App() {
               <td>{score.instrument || "—"}</td>
               <td><div className="tags">{parseTags(score.tags).map(tag => <TagChip key={tag} tag={tag} />)}</div></td>
               <td className="score-table-pages">{score.prepared_pages?.length || score.pages}</td>
-              <td><button aria-label={`Edit ${score.title}`} onClick={() => { setError(""); setSelected(score); }}>Edit</button></td>
+              {isTablet && <td>{status(score)}</td>}
+              <td>{!offline && (!isTablet || score.remote_available) && <button aria-label={`Edit ${score.title}`} onClick={() => { setError(""); setSelected(score); }}>Edit</button>}{localActions(score)}</td>
             </tr>)}</tbody>
           </table>
         </div> : <div className="grid">
@@ -292,22 +360,23 @@ function App() {
             <span className="file-type">{score.files[0]?.media_type === "application/pdf" ? "PDF" : "IMAGES"}</span>
             <span className="cover-open">Open score ↗</span>
           </button>
-          <div className="card-content"><div className="card-title"><h2><button onClick={() => setViewing(score)}>{score.title}</button></h2>
-            <button className="edit" aria-label={`Edit ${score.title}`} onClick={() => { setError(""); setSelected(score); }}>···</button></div>
+          <div className="card-content"><div className="card-title"><h2><button title={score.title} onClick={() => setViewing(score)}>{score.title}</button></h2>
+            {!offline && (!isTablet || score.remote_available) && <button className="edit" aria-label={`Edit ${score.title}`} onClick={() => { setError(""); setSelected(score); }}>···</button>}</div>
+            {status(score)}
             <p className="composer">{score.composer || "Composer not specified"}</p>
             <div className="tags">{score.instrument && <span>{score.instrument}</span>}{parseTags(score.tags).map(tag => <TagChip key={tag} tag={tag} />)}</div>
-            <div className="card-footer"><span>{score.prepared_pages?.length || score.pages} {(score.prepared_pages?.length || score.pages) === 1 ? "page" : "pages"}</span><span>{(score.size / 1024 / 1024).toFixed(1)} MB originals</span></div>
+            <div className="card-footer"><span>{score.prepared_pages?.length || score.pages} {(score.prepared_pages?.length || score.pages) === 1 ? "page" : "pages"}</span><span>{(score.size / 1024 / 1024).toFixed(1)} MB</span>{localActions(score)}</div>
           </div>
         </article>)}
-      </div> : <div className="empty"><div className="empty-symbol">𝄞</div><h2>{scores.length ? "No matching scores" : "Your next rehearsal starts here"}</h2><p>{scores.length ? "Try another search or instrument." : "Add a PDF or a set of scanned pages to start your library."}</p>{!scores.length && <button className="accent" onClick={() => setShowUpload(true)}>＋ Add your first score</button>}</div>}
+      </div> : <div className="empty"><div className="empty-symbol">𝄞</div><h2>{scores.length ? "No matching scores" : offline ? "No downloaded scores" : "Your next rehearsal starts here"}</h2><p>{scores.length ? "Try another search, instrument, or availability filter." : offline ? "Connect to your server in Settings, then download scores to read offline." : "Add a PDF or a set of scanned pages to start your library."}</p>{!offline && !scores.length && <button className="accent" onClick={() => setShowUpload(true)}>＋ Add your first score</button>}</div>}
       <footer className="library-footer">Made for the music you love.</footer>
     </main>
-    {showUpload && <div className="modal-backdrop"><section className="modal import-modal" role="dialog" aria-modal="true" aria-labelledby="upload-title">
+    {!offline && showUpload && <div className="modal-backdrop"><section className="modal import-modal" role="dialog" aria-modal="true" aria-labelledby="upload-title">
       <header><h2 id="upload-title">Add scores</h2><button disabled={uploading} onClick={() => setShowUpload(false)} aria-label="Close upload">×</button></header>
       <p className="muted">Keep your originals. Organize the music your way.</p>
       <ImportForm composers={composers} tags={tagSuggestions} onUpload={upload} uploading={uploading} error={error} />
     </section></div>}
-    {selected && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+    {!offline && selected && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="edit-title">
       <header><h2 id="edit-title">Score details</h2><button disabled={saving} onClick={() => setSelected(null)} aria-label="Close details">×</button></header>
       <form onSubmit={save}>
         <label>Title<input name="title" defaultValue={selected.title} required maxLength={300} /></label>
@@ -315,7 +384,7 @@ function App() {
         <label>Instrument<input name="instrument" defaultValue={selected.instrument} maxLength={300} /></label>
         <TagsInput suggestions={tagSuggestions} initialValue={selected.tags} />
         <label>Notes<textarea name="notes" defaultValue={selected.notes} maxLength={10000} /></label>
-        <div className="originals">{selected.files.map(file => <a key={file.id} href={`/api/files/${file.id}`} target="_blank" rel="noreferrer">{file.filename} ↗</a>)}</div>
+        <div className="originals">{selected.files.map(file => <a key={file.id} href={apiUrl(`/api/files/${file.id}`)} target="_blank" rel="noreferrer">{file.filename} ↗</a>)}</div>
         {error && <p className="error" role="alert">{error}</p>}
         <button className="accent wide" disabled={saving}>{saving ? "Saving…" : "Save changes"}</button>
       </form>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ComposerInput, TagsInput } from "./MetadataInputs";
 import { defaultPage, FileRecipe, initialRecipes, loadSource, PagePreparation, preparedCanvas } from "./PagePreparation";
+import { apiFetch } from "./tablet";
 
 type Props = {
   composers: string[]; tags: string[]; uploading: boolean; error: string;
@@ -36,7 +37,7 @@ export function ImportForm({ composers, tags, uploading, error, onUpload }: Prop
           if (controller.signal.aborted) return;
           const body = new FormData();
           body.append("file", blob, "prepared-header.png");
-          const response = await fetch("/api/ocr", { method: "POST", body, signal: controller.signal });
+          const response = await apiFetch("/api/ocr", { method: "POST", body, signal: controller.signal });
           if (!response.ok) throw new Error("OCR could not read this page. Enter metadata manually.");
           const result = await response.json() as { title: string; composer: string; warning: string };
           if (controller.signal.aborted) return;

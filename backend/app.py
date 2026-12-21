@@ -9,11 +9,13 @@ from pathlib import Path
 
 import pymupdf
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from sqlalchemy import DateTime, ForeignKey, String, Text, create_engine, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 from pydantic import TypeAdapter, ValidationError
 
@@ -80,6 +82,12 @@ class PreparedPage(Base):
     side: Mapped[str] = mapped_column(String(8))
 
 
+class UploadReceipt(Base):
+    __tablename__ = "upload_receipts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    response: Mapped[str] = mapped_column(Text)
+
+
 def session():
     with Session(engine) as db:
         yield db
@@ -92,6 +100,12 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Score Archive", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["https://offline.scorearchive.invalid"],
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Content-Type"],
+)
 
 
 def describe(doc):
@@ -163,8 +177,32 @@ def upload(
     tags: str = Form(""),
     group: bool = Form(False),
     preparation: str = Form(""),
+    client_upload_id: str | None = Form(None),
     db: Session = Depends(session),
 ):
+    receipt = None
+    if client_upload_id is not None:
+        try:
+            if len(client_upload_id) != 36:
+                raise ValueError()
+            client_upload_id = str(uuid.UUID(client_upload_id))
+        except ValueError as exc:
+            raise HTTPException(422, "Client upload ID must be a UUID.") from exc
+        receipt = db.get(UploadReceipt, client_upload_id)
+        if receipt:
+            return json.loads(receipt.response)
+        # Claim the ID in the creation transaction. A concurrent claimant waits
+        # for this transaction, then replays its committed response on conflict.
+        receipt = UploadReceipt(id=client_upload_id, response="[]")
+        db.add(receipt)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            existing = db.get(UploadReceipt, client_upload_id)
+            if existing:
+                return json.loads(existing.response)
+            raise
     if not 1 <= len(files) <= 100:
         raise HTTPException(422, "Upload between 1 and 100 files.")
     if any(len(v) > 300 for v in (title, composer, instrument)) or len(tags) > 2000:
@@ -249,6 +287,12 @@ def upload(
                     recipe=recipe_json, side=side,
                 ))
         created.append(doc)
+    if receipt is not None:
+        db.flush()
+        response = [describe(doc) for doc in created]
+        receipt.response = json.dumps(response)
+        db.commit()
+        return response
     db.commit()
     return [describe(doc) for doc in created]
 

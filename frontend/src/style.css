@@ -7,6 +7,51 @@
 @media(max-width:700px){.sidebar{position:static;width:auto;display:block;padding:17px 20px;border-right:0;border-bottom:1px solid #dfe5d9}.brand{font-size:32px}.brand>span{font-size:18px}.brand small{display:none}.nav-label,.nav-active,.sidebar-note,.local-badge{display:none}.app{display:block}main{margin:0;width:100%;padding:22px 18px}.topline{display:none}.heading{margin:8px 0 25px;gap:10px}h1{font-size:33px}.eyebrow{font-size:7px;letter-spacing:1.3px}.heading .muted{font-size:11px;max-width:210px}.heading>.accent{padding:12px;white-space:nowrap;font-size:11px}.toolbar{flex-direction:column;gap:5px}.toolbar select{width:100%}.grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}.cover{height:160px}.modal{padding:22px}.viewer-title{display:none}.viewer-bar{gap:8px;padding:8px}.viewer-bar .awake{margin-left:auto}.viewer-bar button{font-size:10px;padding:9px}.viewer-footer span{display:none}.section-title>span:last-child{font-size:7px}.library-footer{margin-top:30px}}
 
 .view-switch { display: flex; gap: 4px; align-items: center; }
+.tablet-navigation { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.tablet-navigation button { text-align: left; min-height: 44px; font-size: 12px; }
+.tablet-navigation button, .settings-link { display: flex; align-items: center; gap: 9px; }
+.sidebar-bottom { margin-top: auto; }
+.sidebar-bottom .local-badge { margin-top: 12px; }
+.settings-link { width: 100%; text-align: left; min-height: 44px; padding: 10px 0; border: 0; background: none; font-size: 12px; }
+.upload-status { display: flex; align-items: center; gap: 9px; min-height: 36px; font-size: 12px; color: #64755e; }
+.upload-status b { margin-left: auto; font-size: 11px; background: #d3decf; border-radius: 4px; padding: 2px 6px; }
+.action-icon { width: 20px; height: 20px; flex: 0 0 20px; }
+.tablet-menu-toggle { display: none; }
+.download-status { display: inline-block; font-size: 11px; color: #64755e; margin: 8px 0; }
+.download-status.downloaded { color: #254e3e; }
+.local-actions { display: inline-flex; gap: 4px; margin-left: auto; }
+.local-actions .icon-button { min-width: 44px; width: 44px; min-height: 44px; padding: 11px; display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; }
+.local-actions .icon-button:hover { background: #edf1eb; }
+.score-table .local-actions { vertical-align: middle; margin-left: 6px; }
+.grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 14px; }
+.cover { height: 104px; }
+.staff { top: 20px; height: 58px; gap: 20px; }
+.staff span { font-size: 36px; }
+.staff span:first-child { font-size: 56px; }
+.file-type { top: 10px; left: 10px; }
+.card-content { padding: 12px 12px 0; }
+.card-title h2 { font-size: 13px; line-height: 1.5; }
+.card-title h2 button { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.composer { margin: 6px 0 8px; }
+.score-card .tags { min-height: 0; }
+.score-card .download-status { font-size: 10px; margin: 5px 0; }
+.card-footer { align-items: center; gap: 8px; min-height: 49px; padding: 3px 0; margin-top: 8px; }
+.card-footer > span { white-space: nowrap; }
+.card-footer .local-actions { margin-right: -6px; }
+.reader-error { position: relative; z-index: 2; padding: 20px; text-align: center; }
+@media(max-width: 700px) {
+  .tablet-app .sidebar { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 12px; }
+  .tablet-app .brand { flex: 1; }
+  .tablet-menu-toggle { display: block; min-height: 44px; }
+  .tablet-navigation { display: none; width: 100%; margin-top: 0; }
+  .tablet-navigation.is-open { display: flex; }
+  .tablet-app .local-badge { display: block; width: 100%; padding-top: 10px; }
+  .tablet-app .local-badge small { display: inline; margin-left: 8px; }
+  .tablet-app .sidebar-bottom { width: 100%; margin-top: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+  .tablet-app .sidebar-bottom .settings-link { width: auto; margin-right: auto; }
+  .tablet-app .sidebar-bottom .upload-status { gap: 6px; }
+  .tablet-app .sidebar-bottom .local-badge { margin-top: 0; }
+}
 .view-switch button { font-size: 11px; min-height: 42px; }
 .view-switch button[aria-pressed="true"] { background: #254e3e; border-color: #254e3e; color: white; }
 .score-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid #e0e5db; border-radius: 9px; background: white; }

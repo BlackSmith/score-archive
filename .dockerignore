@@ -6,3 +6,12 @@ frontend/node_modules
 frontend/dist
 __pycache__
 .env
+.env.*
+android
+.github
+.devcontainer
+.pytest_cache
+ci-reports
+scripts
+docs
+**/*.tsbuildinfo
