@@ -68,7 +68,9 @@
   instrumentation, workflow validation and a Docker/PostgreSQL smoke test. GHCR
   publishing is manual opt-in on main/version tags, not automatic on PRs/pushes.
 - The custom Android instrumentation runner uses finish code `-1` for success;
-  `adb` exit status alone is not a test result. CI checks the explicit result line.
+  `adb` exit status alone is not a test result. CI must use `am instrument -w -r`:
+  without raw mode, Android prints only the runner's `stream` and suppresses the
+  completion-code line. Keep the explicit code check; PASS text alone is insufficient.
 - `.github/compose.ci.yml` overrides production Compose for a disposable project;
   `scripts/ci/container_smoke.py` refuses non-empty archives before seeding fixtures.
 

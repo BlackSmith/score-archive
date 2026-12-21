@@ -142,7 +142,7 @@ or clearing app storage deletes them; they are not an external backup.
 ```sh
 ./gradlew assembleDebugAndroidTest
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb shell am instrument -w org.scorearchive.app.test/org.scorearchive.app.OfflineStoreInstrumentation
+adb shell am instrument -w -r org.scorearchive.app.test/org.scorearchive.app.OfflineStoreInstrumentation
 ```
 
 The instrumentation uses an isolated private directory and a local HTTP fixture,

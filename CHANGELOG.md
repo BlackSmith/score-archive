@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Request raw Android instrumentation output so CI can read the completion code
+  instead of rejecting successful runs; add shell-wrapper regression tests.
+
 ### Added
 
 - Screenshot-led README with feature overview, architecture and desktop/tablet examples.

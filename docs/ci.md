@@ -18,6 +18,8 @@ Feature-branch pushes without a pull request do not trigger duplicate builds.
 The Android job uses the frontend build artifact, so the APK contains the tested
 UI. The custom instrumentation runner is invoked explicitly: a successful `adb`
 exit alone is insufficient; the script requires `INSTRUMENTATION_CODE: -1`.
+It requests raw output with `am instrument -w -r`: Android's default pretty
+printer otherwise prints only the runner's `stream` text and omits the result code.
 Storage, interrupted handoffs, camera JPEG recovery and capture during upload are
 covered. Real camera quality and tablet-specific fullscreen behavior still need
 physical-device testing.
