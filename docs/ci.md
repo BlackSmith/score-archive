@@ -24,6 +24,12 @@ Storage, interrupted handoffs, camera JPEG recovery and capture during upload ar
 covered. Real camera quality and tablet-specific fullscreen behavior still need
 physical-device testing.
 
+The Android build retries HTTP 429 repository rate limits at most twice, waiting
+60 and 120 seconds. Other failures stop immediately. Each attempt's combined
+Gradle output is included in `android-reports`, including dependency failures
+that occur before APK or lint reports exist. Gradle's existing dependency cache
+is reused; repository URLs and dependency versions are unchanged.
+
 The container smoke test verifies the built web entry point, tablet CORS,
 imports, prepared pages, unchanged original bytes, idempotent upload retries and
 metadata editing. It restarts the app and then verifies PostgreSQL metadata and

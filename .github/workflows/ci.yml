@@ -45,6 +45,7 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
           bash -n scripts/ci/android-instrumentation.sh
+          bash -n scripts/ci/android-build.sh
 
   backend:
     name: Backend tests
@@ -127,8 +128,7 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
       - name: Build APKs and run lint
-        working-directory: android
-        run: ./gradlew --no-daemon assembleDebug lintDebug assembleRelease lintRelease assembleDebugAndroidTest
+        run: bash scripts/ci/android-build.sh
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -158,6 +158,7 @@ jobs:
           name: android-reports
           path: |
             android/app/build/reports/
+            ci-reports/android-build-*.txt
             ci-reports/android-instrumentation.txt
           retention-days: 14
 

@@ -71,6 +71,10 @@
   `adb` exit status alone is not a test result. CI must use `am instrument -w -r`:
   without raw mode, Android prints only the runner's `stream` and suppresses the
   completion-code line. Keep the explicit code check; PASS text alone is insufficient.
+- Android CI can fail during AGP classpath resolution when Maven Central returns
+  HTTP 429; Gradle Plugin Portal may redirect to the same Maven Central endpoint.
+  `scripts/ci/android-build.sh` retries this error only, at most three attempts
+  with 60/120-second delays, preserving per-attempt logs in `android-reports`.
 - `.github/compose.ci.yml` overrides production Compose for a disposable project;
   `scripts/ci/container_smoke.py` refuses non-empty archives before seeding fixtures.
 
