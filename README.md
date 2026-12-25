@@ -65,8 +65,20 @@ Build and deployment checks are described in [CI documentation](docs/ci.md).
 Create `.env` with `POSTGRES_PASSWORD=<a strong password>`, then run:
 
 ```sh
-docker compose up --build -d
+docker compose pull
+docker compose up -d
 ```
+
+The application image includes the server and web frontend. Compose pulls it
+from GitHub Container Registry; no local build or source dependencies are needed.
+To pin a published version, add
+`SCORE_ARCHIVE_IMAGE=ghcr.io/blacksmith/score-archive:v0.3.1` to `.env`.
+Use only a tag that has successfully been published by CI. If the package is
+private, authenticate first with `docker login ghcr.io` using a token with
+`read:packages` access.
+
+To update, run `docker compose pull` followed by `docker compose up -d` again.
+Do not use `docker compose down --volumes` when updating: it deletes archive data.
 
 Open `http://<server>:5000`. The server has **no authentication**: use only on
 a trusted private network, and do not expose port 5000 to the Internet. Device
@@ -106,8 +118,11 @@ Run API tests with `.venv/bin/python -m pytest backend/tests`.
 The [CI workflow](.github/workflows/ci.yml) runs backend tests, frontend typecheck
 and build, Android build/lint/emulator tests, and a Docker/PostgreSQL smoke test.
 Build artifacts include debug APKs, test reports and a loadable Docker image.
-GHCR publishing for amd64/arm64 is an explicit manual option, never a pull-request
-side effect. See [CI documentation](docs/ci.md) for setup, image tags and signing limits.
+Successful pushes to `master` and `v*` tags automatically publish amd64/arm64 images
+to `ghcr.io/blacksmith/score-archive`; pull requests never publish.
+Each successful `master` publication updates both `stable` and `latest` and
+also provides a `sha-<full-commit-SHA>` tag.
+See [CI documentation](docs/ci.md) for setup, image tags and signing limits.
 
 ## Android APK
 

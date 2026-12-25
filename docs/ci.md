@@ -1,7 +1,7 @@
 # Continuous integration and container images
 
 The [`CI` workflow](../.github/workflows/ci.yml) runs for pull requests, pushes to
-`main`, version tags matching `v*`, and manual **Run workflow** requests.
+`master`, version tags matching `v*`, and manual **Run workflow** requests.
 Feature-branch pushes without a pull request do not trigger duplicate builds.
 
 ## Required checks
@@ -67,15 +67,17 @@ uninstall an existing app with unsynchronized photos merely to install a CI
 artifact: uninstalling deletes its private data. Stable update signing requires
 a separately configured, privately managed keystore.
 
-## Optional publishing to GitHub Container Registry
+## Publishing to GitHub Container Registry
 
-**Nothing is pushed to a registry by default.** To publish:
+After all required checks pass, pushes to `master` and version tags matching `v*`
+automatically publish the application image to **`ghcr.io/blacksmith/score-archive`**.
+The image appears under the repository's **Packages**, not as a file in Git.
+Enable GitHub Actions and allow the workflow to create packages according to
+your organization policy.
 
-1. Enable GitHub Actions for the repository and allow its workflow to create
-   packages according to your organization policy.
-2. Select **Actions → CI → Run workflow** on `main` or a `v*` tag.
-3. Check **Publish tested images to GHCR**.
-4. Publishing starts only after all required checks pass.
+To publish manually, select **Actions → CI → Run workflow** on `master` or a
+`v*` tag and check **Publish tested images to GHCR**. Manual runs without that
+option only test and build artifacts.
 
 No personal access token or registry password needs to be added: the publishing
 job uses `GITHUB_TOKEN` with `packages: write`. Other jobs have only repository
@@ -85,8 +87,25 @@ The image name is the lowercase `ghcr.io/<owner>/<repository>`. Publishing build
 Linux **amd64 and arm64**, includes SBOM/provenance attestations, and applies:
 
 - `sha-<full-commit-SHA>` on every publication;
-- `latest` only when publishing `main`;
-- the version tag, such as `v0.3.1`, when manually publishing that tag.
+- `stable` and `latest` only when publishing `master` (both refer to the same image);
+- the version tag, such as `v0.3.1`, when publishing that tag.
+
+For example:
+
+```sh
+docker pull ghcr.io/blacksmith/score-archive:latest
+docker pull ghcr.io/blacksmith/score-archive:stable
+docker pull ghcr.io/blacksmith/score-archive:v0.3.1
+```
+
+Version images exist only after a successful publishing run for that tag;
+existing tags are not republished automatically by a workflow change.
+
+Every push to `master` triggers CI for the pushed branch tip, including pushes
+without a pull request or version tag. A multi-commit push builds the final
+commit, not each intermediate commit. Only successful checks and publication
+update `stable` and `latest`; failed runs leave the existing images unchanged.
+`stable` is a moving deployment tag, not a separately incremented release number.
 
 The runtime smoke test runs on amd64; arm64 is cross-built, not runtime-tested.
 Package visibility is controlled separately in GitHub Packages; public

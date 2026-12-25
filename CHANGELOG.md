@@ -11,6 +11,11 @@
 
 ### Added
 
+- Deploy the application from a configurable GHCR image in Docker Compose instead
+  of building locally; document pulling, version pinning and updates.
+- Automatically publish tested amd64/arm64 application images to GHCR on pushes
+  to `master` and version tags; align the CI branch trigger with the repository
+  and update `stable` and `latest` on successful master publications.
 - Screenshot-led README with feature overview, architecture and desktop/tablet examples.
 - GitHub Actions for backend tests, frontend builds, Android lint/emulator tests,
   and Docker/PostgreSQL smoke tests including persistence after app restart.

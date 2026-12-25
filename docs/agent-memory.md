@@ -66,7 +66,10 @@
 
 - `.github/workflows/ci.yml` gates publication on backend/frontend, Android custom
   instrumentation, workflow validation and a Docker/PostgreSQL smoke test. GHCR
-  publishing is manual opt-in on main/version tags, not automatic on PRs/pushes.
+  publishing runs automatically after successful pushes to master/version tags,
+  or by manual opt-in on those refs; pull requests never publish.
+  Successful master publications update both `stable` and `latest`, plus the
+  full commit SHA tag. A push builds its branch tip, not intermediate commits.
 - The custom Android instrumentation runner uses finish code `-1` for success;
   `adb` exit status alone is not a test result. CI must use `am instrument -w -r`:
   without raw mode, Android prints only the runner's `stream` and suppresses the
@@ -77,6 +80,9 @@
   with 60/120-second delays, preserving per-attempt logs in `android-reports`.
 - `.github/compose.ci.yml` overrides production Compose for a disposable project;
   `scripts/ci/container_smoke.py` refuses non-empty archives before seeding fixtures.
+- Production Compose pulls `${SCORE_ARCHIVE_IMAGE}` (default
+  `ghcr.io/blacksmith/score-archive:latest`); the CI override still selects its
+  locally built `${CI_IMAGE}` for smoke tests. Keep archive volume names stable.
 
 - Dev Container service hostname is `dev`; intended application port is 5000.
 - Shared Chromium service is `chromium4devcontainer:9223`.
