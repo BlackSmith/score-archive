@@ -1,9 +1,14 @@
 """Release packaging tests use synthetic APK bytes and mocked Android tooling."""
 
+import base64
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import textwrap
 from types import SimpleNamespace
 
 import pytest
@@ -62,3 +67,51 @@ def test_invalid_release_is_not_packaged(package, badging, tag):
 def test_release_apk_size_is_bounded(package, size):
     with pytest.raises(ValueError):
         package(BADGING, size=size)
+
+
+@pytest.fixture
+def restore_signing_key(tmp_path):
+    if any(shutil.which(command) is None for command in ("bash", "base64")):
+        pytest.skip("Signing-key restoration requires Bash and base64.")
+    workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
+    step = workflow.split("      - name: Restore private signing key\n", 1)[1]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("      - name:", 1)[0])
+
+    def run(missing=None, encoded=None):
+        variables = {
+            "KEYSTORE_BASE64": base64.b64encode(b"fixture-keystore").decode() if encoded is None else encoded,
+            "STORE_PASSWORD": "fixture-password",
+            "KEY_ALIAS": "fixture-alias",
+            "KEY_PASSWORD": "fixture-password",
+        }
+        if missing:
+            variables[missing] = ""
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", script],
+            env={**os.environ, **variables, "RUNNER_TEMP": str(tmp_path)},
+            capture_output=True, text=True, timeout=10,
+        )
+        return result, tmp_path / "android-release.jks"
+
+    return run
+
+
+def test_signing_key_is_restored_privately(restore_signing_key):
+    result, keystore = restore_signing_key()
+    assert result.returncode == 0, result.stderr
+    assert keystore.read_bytes() == b"fixture-keystore"
+    assert keystore.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("missing", ["KEYSTORE_BASE64", "STORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD"])
+def test_signing_key_requires_every_secret(restore_signing_key, missing):
+    result, keystore = restore_signing_key(missing=missing)
+    assert result.returncode != 0
+    assert "Configure all four ANDROID signing secrets" in result.stdout
+    assert not keystore.exists()
+    assert "fixture-password" not in result.stdout + result.stderr
+
+
+def test_signing_key_rejects_invalid_base64(restore_signing_key):
+    result, _ = restore_signing_key(encoded="not valid base64!")
+    assert result.returncode != 0

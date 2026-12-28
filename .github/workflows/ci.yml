@@ -283,11 +283,11 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          test -n "$KEYSTORE_BASE64" && test -n "$STORE_PASSWORD" &&
-            test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD" || {
-              echo "Configure all four ANDROID signing secrets before publishing a version tag."
-              exit 1
-            }
+          if [[ -z "$KEYSTORE_BASE64" || -z "$STORE_PASSWORD" ||
+                -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo "Configure all four ANDROID signing secrets before publishing a version tag."
+            exit 1
+          fi
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-release.jks"
       - name: Install Android SDK packages

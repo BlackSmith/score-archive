@@ -100,6 +100,8 @@
 
 ## Environment
 
+- Local actionlint checks require ShellCheck on PATH: without it, embedded shell
+  checks are silently skipped, so a local pass may still fail GitHub's validation.
 - User-provided deployed test server URL: `https://score.home.blackserver.cz/`.
 - `.github/workflows/ci.yml` gates publication on backend/frontend, Android custom
   instrumentation, workflow validation and a Docker/PostgreSQL smoke test. GHCR

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-28
+
+### Fixed
+
+- Use an explicit conditional for Android signing-secret validation so the
+  release workflow passes actionlint with ShellCheck enabled.
+
 ## [0.4.0] - 2026-12-28
 
 ### Fixed
