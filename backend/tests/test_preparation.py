@@ -200,6 +200,7 @@ def test_automatic_spread_crop_and_page_order(monkeypatch):
     assert recipe.clean
     assert recipe.sharpen
     assert recipe.trim_fragments
+    assert recipe.refine_geometry
     assert [side for side, _ in prepare_page(image, recipe)] == ["left", "right"]
 
 

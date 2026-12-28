@@ -34,7 +34,7 @@
   OCR warnings are stored in work notes; originals stay immutable. Large synchronous
   imports may exceed client timeouts; UUID retries recover the committed receipt.
   Server imports wait for OCR slots; interactive `/api/ocr` previews remain nonblocking.
-  No perspective correction, fine deskew, arbitrary multi-row grids or overlap
+  No perspective correction, page-curvature correction, arbitrary multi-row grids or overlap
   deduplication is implemented. Prepared-page presence confirms execution, not
   guaranteed geometry recognition.
 - Photo detection uses adaptive paper brightness separation, paper-first OSD/text
@@ -53,10 +53,23 @@
   projection search requires a quiet gutter, horizontal notation on both sides,
   a narrow neighbor, and ink clipped at the outside edge (not a complete page's
   blank margin). Whiten the discarded polygon and crop its bounding rectangle;
-  retained pixels are not warped. Ambiguous fragments remain, and overlaps are
+  trimming itself does not warp retained pixels. Ambiguous fragments remain, and overlaps are
   not deduplicated. Last Christmas's final two pages previously retained narrow
   right/left neighbors because ordinary splitting rejects tiny parts/portrait
   layouts and cannot follow slanted gutters.
+- Automatic recipes also enable `refine_geometry` (default false for existing
+  explicit/manual recipes). After splitting/fragment trimming, each part rechecks
+  readable text at 0/180 degrees under the OCR semaphore, then estimates fine
+  deskew from preview ink row variance over ±5° (0.25° coarse, 0.05° refinement).
+  Require at least two agreeing vertical regions, repeated narrow row peaks, and
+  a clear score gain; blank/noisy/ambiguous/out-of-range inputs are not deskewed.
+  At most one full-resolution bicubic fine rotation expands the canvas in white;
+  final paper/content detection excludes that synthetic fill with a validity mask
+  and rounds crops outward with safety margins. Cleanup/sharpening run afterward.
+  This improves global skew but does not rectify perspective or bent staff lines.
+  OSD can suggest 180° even on upright Czech lyrics (observed on RYBA page 2);
+  low-confidence OSD must not override strong text readability. Notation direction
+  alone cannot distinguish upright from upside-down pages.
 - POST `/api/documents/{id}/reprocess` supports existing image-only documents.
   Generate from checksum-verified originals before modifying any rows, then lock
   Document followed by Work, verify source/page snapshots and replace prepared

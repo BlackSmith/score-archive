@@ -193,6 +193,9 @@ unsaved edits first. Saved manual metadata and original images are preserved.
 Automatic preparation also applies mild sharpening and removes narrow edge-clipped
 neighboring fragments when gutter and notation evidence agree, including slanted
 boundaries. It does not reconstruct missing notes or remove ambiguous overlaps.
+Each retained page is then checked for upside-down text, gently deskewed within
+±5° when line evidence is confident, and cropped again. This is not perspective
+or page-curvature correction; uncertain cases remain unchanged.
 Review the output, especially clipped pages and overlapping shots. Missing author
 text produces a warning instead of a guessed name. Reprocessing does not update
 existing tablet downloads: remove and download a snapshot again for the new pages.

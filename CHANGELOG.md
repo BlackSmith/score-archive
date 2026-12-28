@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- Recheck each retained prepared page after fragment removal, correct confident
+  upside-down text, apply bounded fine deskew, and rerun automatic cropping with
+  rotation-fill exclusion and safety margins. Keep originals and existing explicit
+  manual recipes unchanged; leave uncertain rotations unchanged.
+
 ## [0.4.3] - 2026-12-28
 
 ### Fixed

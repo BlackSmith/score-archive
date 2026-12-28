@@ -204,11 +204,17 @@ Android camera queue) are processed on the server before the upload completes:
    horizontal notation in every resulting part; retain safety margins.
 3. Remove a narrow clipped neighbor only when a clear (possibly slanted) gutter,
    notation on both sides, and ink cut off at the outside image edge agree.
-   The retained page is not warped; discarded slanted edges are filled white.
-4. Store grayscale, gently contrast-adjusted and mildly sharpened PNG pages in
+   Trimming does not warp the retained page; discarded slanted edges are filled white.
+4. Recheck each retained page's text for an upside-down orientation, then estimate
+   fine deskew within ±5° from repeated horizontal line peaks. Require agreement
+   between page regions and a clear improvement; leave uncertain cases unchanged.
+   Apply at most one fine rotation at full resolution with an expanded white canvas,
+   then detect paper/content bounds again with safety margins. Artificial rotation
+   corners are excluded from paper detection.
+5. Store grayscale, gently contrast-adjusted and mildly sharpened PNG pages in
    reading order, retaining source mappings and the preparation recipe.
    Sharpening does not resize the image or remove tiny dots. Originals remain unchanged.
-5. Read title/composer from the first resulting page of each document. Recognized
+6. Read title/composer from the first resulting page of each document. Recognized
    titles replace Android's generated `Captured score YYYY-MM-DD HH:mm:ss xxxxxxxx`
    title (including the eight-character UUID suffix; legacy timestamp-only titles
    are also recognized);
@@ -222,7 +228,8 @@ Decorative low-confidence symbols are excluded from metadata lines; clipped
 author text is not guessed and missing authors produce a review warning.
 Sharpening improves existing soft edges, but cannot recover detail lost to motion,
 severe blur, glare, or insufficient resolution. Explicit manual recipes keep their
-existing cleanup behavior unless `sharpen` or `trim_fragments` is requested.
+existing cleanup behavior unless `sharpen`, `trim_fragments`, or `refine_geometry`
+is requested.
 
 Manual web preparation settings always take precedence, including disabling
 preparation. PDFs keep their existing opt-in preparation behavior. Existing
@@ -232,7 +239,7 @@ upload UUID receipts allow retries to recover the completed response without
 creating or processing the same import twice.
 
 Detection is heuristic: ambiguous rotation/layout is left unchanged. Perspective
-correction, fine-angle deskew, arbitrary multi-row grids, and automatic removal
+correction, page-curvature correction, arbitrary multi-row grids, and automatic removal
 of overlaps between photographs are not supported. Ambiguous, wide, or overlapping
 fragments may remain attached to a detected sheet; always review prepared output. Missing
 notes outside the photographed area are never reconstructed.
@@ -261,8 +268,8 @@ timeouts; refresh the server document before retrying.
 One set of metadata applies to an upload batch; import unrelated works separately.
 Manual geometry is configured during import; existing image documents support
 automatic reprocessing.
-Perspective correction, arbitrary-angle deskewing, and automatic stain removal
-are not implemented.
+Perspective correction, rotations beyond the bounded fine-deskew range (apart
+from quarter-turn orientation), and automatic stain removal are not implemented.
 
 ## Next milestones
 

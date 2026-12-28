@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import threading
+from math import ceil, floor
 from statistics import median, pvariance
 
 import pymupdf
@@ -26,6 +27,7 @@ class PageRecipe(BaseModel):
     clean: bool = False
     sharpen: bool = False
     trim_fragments: bool = False
+    refine_geometry: bool = False
 
     @model_validator(mode="after")
     def valid_geometry(self):
@@ -90,6 +92,8 @@ def prepare_page(image: Image.Image, recipe: PageRecipe):
     for side, part in parts:
         if recipe.trim_fragments:
             part = _trim_edge_fragment(part)
+        if recipe.refine_geometry:
+            part = _refine_page(part)
         if recipe.clean:
             # Deliberately avoid despeckling: tiny dots may be musical notation.
             part = ImageOps.autocontrast(ImageOps.grayscale(part), cutoff=0)
@@ -184,10 +188,10 @@ def _staff_strength(image: Image.Image):
     return horizontal, vertical
 
 
-def _header_rotation(image: Image.Image, executable: str):
+def _header_rotation(image: Image.Image, executable: str, rotations=(0, 90, 180, 270)):
     """OSD often mistakes notation for script; compare readable header text instead."""
     scores = {}
-    for rotation in (0, 90, 180, 270):
+    for rotation in rotations:
         rotated = image.rotate(-rotation, expand=True)
         header = ImageOps.autocontrast(ImageOps.grayscale(
             rotated.crop((0, 0, rotated.width, max(1, round(rotated.height * .5))))
@@ -354,6 +358,107 @@ def _trim_edge_fragment(image: Image.Image):
     return output.crop((0, 0, max(top_x, bottom_x), image.height))
 
 
+def _deskew_angle(image: Image.Image):
+    """Estimate a small correction from repeated, agreeing horizontal ink peaks."""
+    preview = image.copy()
+    preview.thumbnail((1200, 1200))
+    width, height = preview.size
+    if min(width, height) < 200:
+        return 0
+    ink = _ink(preview.crop((round(width * .06), round(height * .1),
+                             round(width * .94), round(height * .9))))
+    box = (round(ink.width * .08), round(ink.height * .08),
+           round(ink.width * .92), round(ink.height * .92))
+    scores, bands, profiles = {}, {}, {}
+
+    def measure(angle):
+        aligned = ink.rotate(angle, resample=Image.Resampling.NEAREST, fillcolor=0).crop(box)
+        _, rows = _profiles(aligned)
+        size = len(rows) // 3
+        scores[angle] = pvariance(rows) / (255 * 255)
+        bands[angle] = [pvariance(rows[i * size:(i + 1) * size]) / (255 * 255) for i in range(3)]
+        profiles[angle] = rows
+
+    coarse = [step / 4 for step in range(-20, 21)]
+    for angle in coarse:
+        measure(angle)
+    best = max(scores, key=scores.get)
+    if abs(best) == 5:
+        return 0  # An optimum outside the supported range must not be guessed.
+    votes = [max(coarse, key=lambda angle: bands[angle][i]) for i in range(3)]
+    if sum(abs(angle - best) <= .75 for angle in votes) < 2:
+        return 0
+    for step in range(-4, 5):
+        measure(round(best + step * .05, 2))
+    best = max(scores, key=scores.get)
+    if abs(best) < .2 or scores[best] < max(.008, scores[0] * 1.12):
+        return 0
+    # A border, broad dark block, or a single rule is not enough staff evidence.
+    rows = profiles[best]
+    threshold = max(40, median(rows) + 30)
+    runs, start = 0, None
+    for y, value in enumerate([*rows, 0]):
+        if value >= threshold:
+            if start is None:
+                start = y
+        elif start is not None:
+            runs += y - start <= max(3, len(rows) * .02)
+            start = None
+    return best if runs >= 8 else 0
+
+
+def _refined_crop(image: Image.Image, valid: Image.Image):
+    """Find paper again without mistaking rotation's white corners for the page."""
+    gray = ImageOps.grayscale(image)
+    low, high = gray.getextrema()
+    if high - low < 40:
+        return (0, 0, image.width, image.height)
+    threshold = _threshold(gray)
+    light = ImageChops.multiply(gray.point(lambda value: 255 if value > threshold else 0), valid)
+    width, height = image.size
+    columns, _ = _profiles(light.crop((0, round(height * .1), width, round(height * .9))))
+    _, rows = _profiles(light.crop((round(width * .1), 0, round(width * .9), height)))
+    xs = [x for x, value in enumerate(columns) if value >= 180]
+    ys = [y for y, value in enumerate(rows) if value >= 180]
+    if (not xs or not ys or xs[-1] - xs[0] < width * .5 or ys[-1] - ys[0] < height * .5):
+        return (0, 0, width, height)
+    margin = max(3, round(min(width, height) * .02))
+    box = (max(0, xs[0] - margin), max(0, ys[0] - margin),
+           min(width, xs[-1] + 1 + margin), min(height, ys[-1] + 1 + margin))
+    left, top, right, bottom = _paper_crop(image.crop(box))
+    return (box[0] + left, box[1] + top, box[0] + right, box[1] + bottom)
+
+
+def _refine_page(image: Image.Image):
+    """Recheck each retained page, deskew once at full resolution, then recrop."""
+    if min(image.size) < 200:
+        return image
+    preview = image.copy()
+    preview.thumbnail((1600, 1600))
+    executable = shutil.which("tesseract")
+    rotation = 0
+    if executable and OCR_SLOTS.acquire():
+        try:
+            rotation = _header_rotation(preview, executable, rotations=(0, 180)) or 0
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        finally:
+            OCR_SLOTS.release()
+    if rotation:
+        image = image.rotate(-rotation, expand=True)
+    angle = _deskew_angle(image)
+    valid = Image.new("L", image.size, 255)
+    if angle:
+        image = image.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor="white")
+        valid = valid.rotate(angle, expand=True, fillcolor=0)
+    preview = image.copy()
+    preview.thumbnail((1600, 1600))
+    box = _refined_crop(preview, valid.resize(preview.size, Image.Resampling.NEAREST))
+    # Round outward so preview-to-source scaling cannot shave off boundary pixels.
+    return image.crop((floor(box[0] * image.width / preview.width), floor(box[1] * image.height / preview.height),
+                       ceil(box[2] * image.width / preview.width), ceil(box[3] * image.height / preview.height)))
+
+
 def automatic_recipe(image: Image.Image, page: int = 0):
     """Conservative, reproducible photo preparation; originals are never changed."""
     preview = image.copy()
@@ -368,7 +473,8 @@ def automatic_recipe(image: Image.Image, page: int = 0):
     legacy_split = len(splits) == 1 and .05 <= splits[0] <= .95
     return PageRecipe(page=page, rotation=rotation, crop=crop,
                       split=splits[0] if legacy_split else None,
-                      splits=[] if legacy_split else splits, clean=True, sharpen=True, trim_fragments=True)
+                      splits=[] if legacy_split else splits, clean=True, sharpen=True, trim_fragments=True,
+                      refine_geometry=True)
 
 
 def metadata_from_lines(lines: list[dict], width: int, height: int):
