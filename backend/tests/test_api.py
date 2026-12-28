@@ -277,7 +277,8 @@ def test_concurrent_upload_retries_create_one_document(client, monkeypatch):
     assert len(client.get("/api/documents").json()) == 1
 
 
-def test_camera_import_prepares_then_reads_first_logical_page_and_replays(client, monkeypatch):
+@pytest.mark.parametrize("suffix", ["", " a1b2c3d4"])
+def test_camera_import_prepares_then_reads_first_logical_page_and_replays(client, monkeypatch, suffix):
     import backend.app
     from backend.preparation import PageRecipe
 
@@ -298,7 +299,7 @@ def test_camera_import_prepares_then_reads_first_logical_page_and_replays(client
     original = image("yellow")
     files = [("files", ("photo-1.jpg", original)),
              ("files", ("photo-2.jpg", image("blue")))]
-    data = {"group": "true", "title": "Captured score 2026-12-28 12:34:56",
+    data = {"group": "true", "title": "Captured score 2026-12-28 12:34:56" + suffix,
             "client_upload_id": str(uuid.uuid4())}
     result = client.post("/api/documents", files=files, data=data)
     assert result.status_code == 201
@@ -318,6 +319,51 @@ def test_camera_import_prepares_then_reads_first_logical_page_and_replays(client
         assert persisted[field] == doc[field]
     assert client.post("/api/documents", files=files, data=data).json() == result.json()
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("title,group,has_upload_id", [
+    ("Manual title", True, True),
+    ("Captured score 2026-12-28 12:34:56 edited", True, True),
+    ("Captured score 2026-12-28 12:34:56 a1b2c3d", True, True),
+    ("Captured score 2026-12-28 12:34:56 a1b2c3d45", True, True),
+    ("Captured score 2026-12-28 12:34:56 z1b2c3d4", True, True),
+    ("Captured score 2026-12-28 12:34:56 a1b2c3d4 revised", True, True),
+    ("Captured score 2026-12-28 12:34:56 a1b2c3d4", False, True),
+    ("Captured score 2026-12-28 12:34:56 a1b2c3d4", True, False),
+])
+def test_camera_ocr_preserves_titles_outside_generated_placeholder_scope(
+        client, monkeypatch, title, group, has_upload_id):
+    import backend.app
+    from backend.preparation import PageRecipe
+
+    monkeypatch.setattr(backend.app, "automatic_recipe", lambda *args: PageRecipe(page=0))
+    monkeypatch.setattr(backend.app, "recognize_metadata", lambda *args, **kwargs: {
+        "title": "Detected title", "composer": "Detected composer", "warning": ""
+    })
+    data = {"title": title, "group": str(group).lower()}
+    if has_upload_id:
+        data["client_upload_id"] = str(uuid.uuid4())
+    response = client.post("/api/documents", files={"files": ("scan.jpg", image("white"))}, data=data)
+    assert response.status_code == 201
+    doc = response.json()[0]
+    assert doc["title"] == doc["document_title"] == title
+    assert doc["composer"] == "Detected composer"
+
+
+def test_camera_ocr_keeps_suffixed_placeholder_when_title_is_not_recognized(client, monkeypatch):
+    import backend.app
+    from backend.preparation import PageRecipe
+
+    monkeypatch.setattr(backend.app, "automatic_recipe", lambda *args: PageRecipe(page=0))
+    monkeypatch.setattr(backend.app, "recognize_metadata", lambda *args, **kwargs: {
+        "title": "", "composer": "Detected composer", "warning": ""
+    })
+    title = "Captured score 2026-12-28 12:34:56 a1b2c3d4"
+    response = client.post("/api/documents", files={"files": ("scan.jpg", image("white"))},
+                           data={"title": title, "group": "true", "client_upload_id": str(uuid.uuid4())})
+    assert response.status_code == 201
+    assert response.json()[0]["title"] == title
+    assert response.json()[0]["composer"] == "Detected composer"
 
 
 @pytest.mark.parametrize("metadata", [

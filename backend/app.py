@@ -275,7 +275,7 @@ def upload(
         if batch[0][4] in automatic_sources:
             # Existing camera clients send this generated title, not a user edit.
             placeholder = (client_upload_id is not None and group and re.fullmatch(
-                r"Captured score \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", title.strip()
+                r"Captured score \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?: [0-9a-f]{8})?", title.strip()
             ))
             if not title.strip() or placeholder or not author:
                 metadata = recognize_metadata(derivatives[batch[0][4]][0][3], wait=True)

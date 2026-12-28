@@ -18,8 +18,10 @@
   before their receipt is committed: EXIF, confident OSD/header-readability rotation,
   conservative paper/content crop, gutter/staff-based spread split, gentle grayscale,
   then metadata OCR on the first logical page of each document. Existing Android
-  queue titles match `Captured score YYYY-MM-DD HH:mm:ss`; only grouped UUID camera
-  imports may replace that placeholder. Other explicit metadata is preserved.
+  queue titles match `Captured score YYYY-MM-DD HH:mm:ss xxxxxxxx` (eight lowercase
+  hex UUID characters); the backend also accepts the legacy timestamp-only form.
+  Only grouped UUID camera imports may replace these exact placeholders.
+  Other explicit metadata is preserved.
   Manual web recipes (even disabled ones) and PDF opt-in behavior take precedence.
   OCR warnings are stored in work notes; originals stay immutable. Large synchronous
   imports may exceed client timeouts; UUID retries recover the committed receipt.

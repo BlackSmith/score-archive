@@ -191,7 +191,9 @@ Android camera queue) are processed on the server before the upload completes:
 3. Store grayscale, gently contrast-adjusted PNG pages in reading order, retaining
    source mappings and the exact preparation recipe. Originals remain unchanged.
 4. Read title/composer from the first resulting page of each document. Recognized
-   titles replace Android's generated `Captured score YYYY-MM-DD HH:mm:ss` title;
+   titles replace Android's generated `Captured score YYYY-MM-DD HH:mm:ss xxxxxxxx`
+   title (including the eight-character UUID suffix; legacy timestamp-only titles
+   are also recognized);
    explicitly supplied metadata is otherwise preserved. OCR failures keep the
    fallback title and add a warning to the document's notes.
 

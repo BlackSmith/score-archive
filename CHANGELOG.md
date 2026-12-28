@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Recognize Android camera placeholder titles with their eight-character UUID
+  suffix so OCR can replace them, while preserving manual titles and retry responses.
 - Retry Android CI dependency downloads after HTTP 429 rate limits with bounded
   backoff, retain build logs, and test retry limits and failure propagation.
 - Request raw Android instrumentation output so CI can read the completion code
