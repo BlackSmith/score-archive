@@ -7,9 +7,10 @@ import re
 import shutil
 import subprocess
 import threading
+from statistics import median, pvariance
 
 import pymupdf
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
 MAX_PIXELS = 40_000_000
@@ -21,6 +22,7 @@ class PageRecipe(BaseModel):
     rotation: int = 0
     crop: tuple[float, float, float, float] = (0, 0, 1, 1)
     split: float | None = None
+    splits: list[float] = Field(default_factory=list, max_length=7)
     clean: bool = False
 
     @model_validator(mode="after")
@@ -34,6 +36,11 @@ class PageRecipe(BaseModel):
             raise ValueError("Keep at least 2% of the page in each dimension.")
         if self.split is not None and not .05 <= self.split <= .95:
             raise ValueError("Split must leave at least 5% on either side.")
+        if self.split is not None and self.splits:
+            raise ValueError("Use either a legacy split or multiple splits, not both.")
+        edges = [0, *self.splits, 1]
+        if any(not .02 <= right - left <= 1 for left, right in zip(edges, edges[1:])):
+            raise ValueError("Splits must be ordered and leave at least 2% for each part.")
         return self
 
 
@@ -70,12 +77,14 @@ def prepare_page(image: Image.Image, recipe: PageRecipe):
     if min(cropped.size) < 2:
         raise ValueError("The crop is too small.")
     parts = [("whole", cropped)]
-    if recipe.split is not None:
-        cut = max(1, min(cropped.width - 1, round(cropped.width * recipe.split)))
-        parts = [
-            ("left", cropped.crop((0, 0, cut, cropped.height))),
-            ("right", cropped.crop((cut, 0, cropped.width, cropped.height))),
-        ]
+    cuts = [recipe.split] if recipe.split is not None else recipe.splits
+    if cuts:
+        edges = [0, *(round(cropped.width * cut) for cut in cuts), cropped.width]
+        if any(right <= left for left, right in zip(edges, edges[1:])):
+            raise ValueError("Split parts must contain at least one pixel.")
+        sides = ["left", "right"] if len(cuts) == 1 else [f"part-{i + 1}" for i in range(len(edges) - 1)]
+        parts = [(side, cropped.crop((left, 0, right, cropped.height)))
+                 for side, left, right in zip(sides, edges, edges[1:])]
     for side, part in parts:
         if recipe.clean:
             # Deliberately avoid despeckling: tiny dots may be musical notation.
@@ -92,9 +101,39 @@ def _profiles(mask: Image.Image):
     return columns, rows
 
 
+def _threshold(image: Image.Image):
+    """Otsu separation tolerates shaded paper without relying on fixed whiteness."""
+    histogram = ImageOps.grayscale(image).histogram()
+    total = sum(histogram)
+    weighted = sum(index * count for index, count in enumerate(histogram))
+    weight, moment, best, threshold = 0, 0, -1, 0
+    for index, count in enumerate(histogram):
+        weight += count
+        moment += index * count
+        if not weight or weight == total:
+            continue
+        score = weight * (total - weight) * (moment / weight - (weighted - moment) / (total - weight)) ** 2
+        if score > best:
+            best, threshold = score, index
+    return threshold
+
+
+def _ink(image: Image.Image):
+    gray = ImageOps.grayscale(image)
+    # Local darkness, rather than a global threshold, separates fine notation
+    # from gradual lighting/shadows on a photographed sheet. Detection only.
+    background = gray.filter(ImageFilter.BoxBlur(5))
+    contrast = ImageChops.subtract(background, gray)
+    return contrast.point(lambda value: 255 if value >= 12 else 0)
+
+
 def _paper_crop(image: Image.Image):
     gray = ImageOps.grayscale(image)
-    light = gray.point(lambda value: 255 if value >= 190 else 0)
+    low, high = gray.getextrema()
+    if high - low < 40:
+        return (0, 0, image.width, image.height)
+    threshold = _threshold(gray)
+    light = gray.point(lambda value: 255 if value > threshold else 0)
     columns, rows = _profiles(light)
     xs = [i for i, value in enumerate(columns) if value >= 90]
     ys = [i for i, value in enumerate(rows) if value >= 90]
@@ -108,7 +147,7 @@ def _paper_crop(image: Image.Image):
     paper = light.crop(box)
     if sum(paper.histogram()[1:]) / (paper.width * paper.height) < .7:
         return (0, 0, image.width, image.height)
-    ink = gray.crop(box).point(lambda value: 255 if value < 170 else 0)
+    ink = _ink(gray.crop(box))
     content = ink.getbbox()
     if content is None:
         return (0, 0, image.width, image.height)
@@ -122,13 +161,20 @@ def _paper_crop(image: Image.Image):
 
 
 def _staff_strength(image: Image.Image):
-    ink = ImageOps.grayscale(image).point(lambda value: 255 if value < 170 else 0)
+    # Safety padding around detected paper can contain the dark desk. Exclude it
+    # from evidence only, not from saved pages or their small musical marks.
+    width, height = image.size
+    image = image.crop((round(width * .04), round(height * .06),
+                        max(round(width * .96), round(width * .04) + 1),
+                        max(round(height * .94), round(height * .06) + 1)))
+    ink = _ink(image)
     # Tolerate slight skew/antialiasing for detection only, never alter output marks.
     ink = ink.filter(ImageFilter.MaxFilter(3))
     columns, rows = _profiles(ink)
-    # Several long, thin dark bands are stronger evidence than page aspect ratio.
-    horizontal = sum(value >= 85 for value in rows) / len(rows)
-    vertical = sum(value >= 85 for value in columns) / len(columns)
+    # Notation creates sharp row peaks, not merely a large dark-pixel count.
+    # Variance remains directional even on dense/shaded photographs.
+    horizontal = pvariance(rows) / (255 * 255)
+    vertical = pvariance(columns) / (255 * 255)
     return horizontal, vertical
 
 
@@ -138,7 +184,7 @@ def _header_rotation(image: Image.Image, executable: str):
     for rotation in (0, 90, 180, 270):
         rotated = image.rotate(-rotation, expand=True)
         header = ImageOps.autocontrast(ImageOps.grayscale(
-            rotated.crop((0, 0, rotated.width, max(1, round(rotated.height * .2))))
+            rotated.crop((0, 0, rotated.width, max(1, round(rotated.height * .5))))
         ))
         buffer = io.BytesIO()
         header.save(buffer, "PNG")
@@ -168,10 +214,11 @@ def _header_rotation(image: Image.Image, executable: str):
 def orientation_rotation(image: Image.Image):
     """Use confident OSD/header text, then staff direction, never aspect alone."""
     executable = shutil.which("tesseract")
+    paper = image.crop(_paper_crop(image))
     if executable and OCR_SLOTS.acquire():
         try:
             buffer = io.BytesIO()
-            image.save(buffer, "PNG")
+            paper.save(buffer, "PNG")
             result = subprocess.run(
                 [executable, "stdin", "stdout", "-l", "osd", "--psm", "0"],
                 input=buffer.getvalue(), capture_output=True, timeout=5,
@@ -182,52 +229,72 @@ def orientation_rotation(image: Image.Image):
             confidence = re.search(r"Orientation confidence:\s*([\d.]+)", text)
             if result.returncode == 0 and rotation and confidence and float(confidence[1]) >= 8:
                 return int(rotation[1])
-            rotation = _header_rotation(image, executable)
+            rotation = _header_rotation(paper, executable)
             if rotation is not None:
                 return rotation
         except (subprocess.TimeoutExpired, OSError):
             pass
         finally:
             OCR_SLOTS.release()
-    paper = image.crop(_paper_crop(image))
     horizontal, vertical = _staff_strength(paper)
     return 90 if vertical >= .015 and vertical > horizontal * 3 else 0
+
+
+def _page_splits(image: Image.Image):
+    """Find up to eight side-by-side sheets from genuine gutters and notation."""
+    if image.width <= image.height * 1.15:
+        return []
+    analysis = image.crop((0, round(image.height * .06), image.width, round(image.height * .94)))
+    ink = _ink(analysis)
+    columns, _ = _profiles(ink)
+    gap_limit = max(2, min(12, median(columns) * .35))
+    gaps = []
+    start = None
+    for x, value in enumerate([*columns, 255]):
+        if value <= gap_limit:
+            if start is None:
+                start = x
+        elif start is not None:
+            if x - start >= max(3, round(image.height * .004)):
+                cut = round((start + x) / 2)
+                if image.height * .3 < cut < image.width - image.height * .3:
+                    gaps.append(cut)
+            start = None
+    # Never infer page boundaries from width alone. Every resulting part must
+    # contain horizontal notation, with enough width to avoid tiny false fragments.
+    accepted = []
+    left = 0
+    for cut in gaps:
+        if len(accepted) == 7 or cut - left < image.height * .3:
+            continue
+        part = image.crop((left, 0, cut, image.height))
+        horizontal, vertical = _staff_strength(part)
+        if horizontal >= .015 and horizontal > vertical * 2:
+            accepted.append(cut)
+            left = cut
+    while accepted:
+        horizontal, vertical = _staff_strength(image.crop((accepted[-1], 0, image.width, image.height)))
+        if horizontal >= .015 and horizontal > vertical * 2:
+            break
+        accepted.pop()
+    return [cut / image.width for cut in accepted]
 
 
 def automatic_recipe(image: Image.Image, page: int = 0):
     """Conservative, reproducible photo preparation; originals are never changed."""
     preview = image.copy()
-    preview.thumbnail((1200, 1200))
+    preview.thumbnail((1600, 1600))
     rotation = orientation_rotation(preview)
     preview = preview.rotate(-rotation, expand=True)
     left, top, right, bottom = _paper_crop(preview)
     crop = (left / preview.width, top / preview.height,
             right / preview.width, bottom / preview.height)
     cropped = preview.crop((left, top, right, bottom))
-    split = None
-    if cropped.width > cropped.height * 1.15:
-        ink = ImageOps.grayscale(cropped).point(lambda value: 255 if value < 170 else 0)
-        columns, _ = _profiles(ink)
-        # A spread needs an actual gutter and horizontal notation on both pages.
-        start, stop = round(cropped.width * .35), round(cropped.width * .65)
-        gaps = []
-        run = start
-        for x in range(start, stop + 1):
-            if x < stop and columns[x] <= 3:
-                continue
-            if x - run >= max(4, cropped.width * .02):
-                gaps.append((run, x))
-            run = x + 1
-        if gaps:
-            gap = min(gaps, key=lambda span: abs(sum(span) / 2 - cropped.width / 2))
-            cut = round(sum(gap) / 2)
-            halves = [cropped.crop((0, 0, cut, cropped.height)),
-                      cropped.crop((cut, 0, cropped.width, cropped.height))]
-            strengths = [_staff_strength(half) for half in halves]
-            if all(horizontal >= .015 and horizontal > vertical * 3
-                   for horizontal, vertical in strengths):
-                split = cut / cropped.width
-    return PageRecipe(page=page, rotation=rotation, crop=crop, split=split, clean=True)
+    splits = _page_splits(cropped)
+    legacy_split = len(splits) == 1 and .05 <= splits[0] <= .95
+    return PageRecipe(page=page, rotation=rotation, crop=crop,
+                      split=splits[0] if legacy_split else None,
+                      splits=[] if legacy_split else splits, clean=True)
 
 
 def metadata_from_lines(lines: list[dict], width: int, height: int):
@@ -235,6 +302,7 @@ def metadata_from_lines(lines: list[dict], width: int, height: int):
     candidates = []
     for line in lines:
         text = re.sub(r"\s+", " ", line["text"]).strip(" |_:")
+        text = re.sub(r"^[^\w]*\s+", "", text)
         letters = sum(char.isalpha() for char in text)
         if letters < 5 or letters / max(len(text), 1) < .65 or line["confidence"] < 70:
             continue
@@ -263,7 +331,8 @@ def metadata_from_lines(lines: list[dict], width: int, height: int):
                and 2 <= len(line["text"].split()) <= 5
                and line["height"] <= title["height"] * 1.25
                and line["top"] <= title["top"] + max(4 * title["height"], height * .1)
-               and (line["left"] > width * .4 or line["top"] > title["top"])
+                and (line["left"] > width * .4 or line["top"] > title["top"])
+                and line.get("right", width * .98) < width * .99
                and not re.search(r"\b(repeat|music|words|with|for|piano|choir)\b", line["text"], re.I)]
     if width > height * 1.15 and title.get("right", width) < width * .6:
         # A heading confined to the left half identifies that page's header;
@@ -305,6 +374,14 @@ def recognize_metadata(content: bytes, *, wait: bool = False):
         grouped.setdefault(key, []).append(row)
     lines = []
     for words in grouped.values():
+        typical_height = median(int(word["height"]) for word in words)
+        words = [word for word in words if not (
+            float(word["conf"]) < 70
+            and sum(char.isalpha() for char in word["text"]) < 3
+            and int(word["height"]) > typical_height * 1.4
+        )]
+        if not words:
+            continue
         lines.append({
             "text": " ".join(word["text"] for word in words),
             "left": min(int(word["left"]) for word in words),
@@ -314,4 +391,10 @@ def recognize_metadata(content: bytes, *, wait: bool = False):
             "confidence": sum(float(word["conf"]) for word in words) / len(words),
         })
     values = metadata_from_lines(lines, image.width, image.height)
-    return {**values, "warning": "" if values["title"] or values["composer"] else "No header metadata found. Enter it manually."}
+    if not values["title"] and not values["composer"]:
+        warning = "No header metadata found. Enter it manually."
+    elif not values["composer"]:
+        warning = "Composer could not be confidently read. Review the metadata."
+    else:
+        warning = ""
+    return {**values, "warning": warning}

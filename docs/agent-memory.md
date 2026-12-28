@@ -5,6 +5,14 @@
 - FastAPI + SQLAlchemy, PostgreSQL in Docker Compose; SQLite for local development.
 - React + TypeScript + Vite; PDF.js renders PDFs client-side, canvas renders images.
 - Originals are immutable, SHA-256-addressed files outside the database.
+- DELETE `/api/documents/{id}` removes prepared/source records, the document and
+  its work only when no other document uses it. Unreferenced blobs are removed
+  after commit; checks cover both source/prepared digests. Linux `flock` on
+  DATA_DIR/.files.lock serializes blob publication/removal across server workers.
+  Always flush DB writes before acquiring that lock (including non-receipt uploads)
+  to avoid database/filesystem lock-order deadlocks. Uploads publish all blobs
+  before committing. Upload receipts survive deletion to acknowledge retries
+  without resurrecting deleted documents; physical cleanup failures log orphans.
 - Work -> document -> ordered source files. Keep originals separate from future OMR outputs.
 - Initial milestone intentionally excludes offline/PWA, collections, and authentication.
 - Prepared pages are an additive `prepared_pages` table, not replacements for source
@@ -20,14 +28,34 @@
   then metadata OCR on the first logical page of each document. Existing Android
   queue titles match `Captured score YYYY-MM-DD HH:mm:ss xxxxxxxx` (eight lowercase
   hex UUID characters); the backend also accepts the legacy timestamp-only form.
-  Only grouped UUID camera imports may replace these exact placeholders.
+  Initial uploads replace these exact placeholders only for grouped UUID camera imports.
   Other explicit metadata is preserved.
   Manual web recipes (even disabled ones) and PDF opt-in behavior take precedence.
   OCR warnings are stored in work notes; originals stay immutable. Large synchronous
   imports may exceed client timeouts; UUID retries recover the committed receipt.
   Server imports wait for OCR slots; interactive `/api/ocr` previews remain nonblocking.
-  No perspective correction, fine deskew, arbitrary page grids, or existing-record
-  reprocessing is implemented.
+  No perspective correction, fine deskew, arbitrary multi-row grids or overlap
+  deduplication is implemented. Prepared-page presence confirms execution, not
+  guaranteed geometry recognition.
+- Photo detection uses adaptive paper brightness separation, paper-first OSD/text
+  voting on the upper half, local-contrast ink and row/column variance evidence.
+  The earlier fixed whiteness/top-20% approach failed on sideways shaded sheets
+  on a dark desk. Up to eight side-by-side parts use PageRecipe.splits; legacy
+  split stays compatible. Saved parts are left-to-right (`part-1`, etc.; legacy
+  left/right for two). No missing music is reconstructed; clipped fragments and
+  overlaps may remain and need review. OCR filters low-confidence oversized logo
+  tokens and rejects edge-clipped authors instead of guessing; partial metadata
+  creates a review warning.
+- POST `/api/documents/{id}/reprocess` supports existing image-only documents.
+  Generate from checksum-verified originals before modifying any rows, then lock
+  Document followed by Work, verify source/page snapshots and replace prepared
+  pages atomically. Optional expected_pages UUIDs provide optimistic conflict
+  protection. Preserve IDs/originals/creation time and saved manual fields; only
+  generated camera titles/empty composers and reserved Automatic import notes may
+  change. Concurrent manual edits are re-read; deleted documents are not recreated.
+  Receipts stay immutable. Blob writes use temporary files, fsync and atomic rename
+  under the archive lock; failed publication cannot leave a partial digest file.
+  Existing tablet snapshots do not refresh automatically.
 - All project text is English unless explicitly requested otherwise.
 - `android/` is a native Java WebView client with app-private offline snapshots,
   not a bundled backend. It loads a user-configured server (default `http://127.0.0.1:5000`
@@ -48,6 +76,17 @@
 - Tablet sidebar keeps Settings near the bottom; upload-photo count is plain
   status information alongside connection state, not a navigation item.
   Cards are compact and local-download actions are icon-only with accessible labels.
+- Server deletion is a separate text action in Score details (card menu/table Edit).
+  It uses a native HTML modal dialog, Cancel focused by default, with explicit
+  confirmation and error/retry feedback. Do not use window.confirm: Android's
+  WebChromeClient does not currently implement JS confirmation dialogs.
+  Offline/local-only scores cannot be server-deleted. Tablet downloads remain
+  independent after server deletion and can be removed separately. Pending
+  confirmations close on offline/server changes; DELETE CORS is allowed for the
+  packaged tablet origin. Test destructive UI actions only on isolated fixtures.
+- Score details also offers confirmed Reprocess photographs for image-only server
+  records. It sends current prepared IDs, blocks other mutations during processing,
+  closes prompts on offline/server changes, and never invokes tablet remove/download.
 - `OfflineStore` commits complete original/prepared snapshots via atomic manifest
   pointers, partitioned by exact server URL. Camera drafts survive activity
   recreation; pending multipart uploads keep their original destination and UUID.
@@ -103,6 +142,9 @@
 - Local actionlint checks require ShellCheck on PATH: without it, embedded shell
   checks are silently skipped, so a local pass may still fail GitHub's validation.
 - User-provided deployed test server URL: `https://score.home.blackserver.cz/`.
+- Test NAS access: `root@tvserver` (hostname NAS); actual Compose directory is
+  `/volume1/Docker/score_archiv`, not `score_archive`. App container:
+  `score_archiv-app-1`; host port 55000 maps to container port 5000.
 - `.github/workflows/ci.yml` gates publication on backend/frontend, Android custom
   instrumentation, workflow validation and a Docker/PostgreSQL smoke test. GHCR
   publishing runs automatically after successful pushes to master/version tags,

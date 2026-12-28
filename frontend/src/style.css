@@ -176,6 +176,13 @@
 }
 
 .import-modal { width: 720px; }
+.server-delete { margin-top: 16px; }
+button.danger { background: #a6352d; border-color: #a6352d; color: #fff; }
+button.danger:hover:not(:disabled) { background: #872a24; }
+.delete-confirmation, .reprocess-confirmation { border: 0; color: inherit; }
+.delete-confirmation::backdrop, .reprocess-confirmation::backdrop { background: #15291f75; backdrop-filter: blur(3px); }
+.delete-confirmation p, .reprocess-confirmation p { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.delete-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; flex-wrap: wrap; }
 .import-fields { padding: 0; border: 0; margin: 0; min-width: 0; }
 .import-fields > label, .preparation > label {
   display: flex;

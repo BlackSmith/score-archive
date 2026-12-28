@@ -1,10 +1,12 @@
+import fcntl
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,7 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, ForeignKey, String, Text, create_engine, select
+from sqlalchemy import DateTime, ForeignKey, String, Text, create_engine, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 from pydantic import TypeAdapter, ValidationError
@@ -30,6 +32,7 @@ engine = create_engine(
 )
 MAX_FILE = 100 * 1024 * 1024
 MAX_BATCH = 250 * 1024 * 1024
+CAMERA_TITLE = re.compile(r"Captured score \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?: [0-9a-f]{8})?")
 
 
 class Base(DeclarativeBase):
@@ -104,7 +107,7 @@ app = FastAPI(title="Score Archive", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["https://offline.scorearchive.invalid"],
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],
 )
 
@@ -135,6 +138,59 @@ def describe(doc):
             for page in doc.prepared_pages
         ],
     }
+
+
+@contextmanager
+def archive_files():
+    """Serialize blob publication/removal across threads and Linux server workers.
+
+    Flush database writes before acquiring this lock to avoid reversing lock order.
+    """
+    with (DATA / ".files.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def remove_unreferenced_blobs(db: Session, digests: set[str]):
+    """Caller holds archive_files() after committing document changes."""
+    for digest in digests:
+        if (db.scalar(select(SourceFile.id).where(SourceFile.digest == digest))
+                or db.scalar(select(PreparedPage.id).where(PreparedPage.digest == digest))):
+            continue
+        try:
+            (DATA / "files" / digest).unlink(missing_ok=True)
+        except OSError:
+            logging.getLogger(__name__).exception("Could not remove unreferenced archive blob %s", digest)
+
+
+def write_blobs(blobs: dict[str, bytes]):
+    """Publish complete immutable blobs atomically while holding archive_files()."""
+    for digest, content in blobs.items():
+        path = DATA / "files" / digest
+        if path.exists():
+            continue
+        temporary = path.with_name(f".{digest}.{uuid.uuid4()}.tmp")
+        try:
+            with temporary.open("xb") as output:
+                output.write(content)
+                output.flush()
+                os.fsync(output.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def prepared_images(content, media, count, settings, automatic):
+    overrides = {recipe.page: recipe for recipe in settings.pages} if settings.enabled else {}
+    for page_number in range(count):
+        image = source_image(content, media, page_number)
+        recipe = (automatic_recipe(image, page_number) if automatic
+                  else overrides.get(page_number, PageRecipe(page=page_number)))
+        for side, png in prepare_page(image, recipe):
+            yield page_number, recipe.model_dump_json(), side, png
 
 
 @app.get("/api/health")
@@ -245,38 +301,27 @@ def upload(
             continue
         if count > 200 or any(recipe.page >= count for recipe in settings.pages):
             raise HTTPException(422, "Preparation supports at most 200 source pages per file; page numbers must exist.")
-        overrides = {recipe.page: recipe for recipe in settings.pages} if settings.enabled else {}
         generated = []
         try:
-            for page_number in range(count):
-                image = source_image(content, media, page_number)
-                recipe = (automatic_recipe(image, page_number) if automatic
-                          else overrides.get(page_number, PageRecipe(page=page_number)))
-                for side, png in prepare_page(image, recipe):
-                    derivative_size += len(png)
-                    output_pages += 1
-                    if derivative_size > MAX_BATCH or output_pages > 400:
-                        raise HTTPException(413, "Prepared import exceeds 250 MB or 400 output pages.")
-                    generated.append((page_number, recipe.model_dump_json(), side, png))
+            for output in prepared_images(content, media, count, settings, automatic):
+                derivative_size += len(output[3])
+                output_pages += 1
+                if derivative_size > MAX_BATCH or output_pages > 400:
+                    raise HTTPException(413, "Prepared import exceeds 250 MB or 400 output pages.")
+                generated.append(output)
         except (ValueError, OSError, Image.DecompressionBombError) as exc:
             raise HTTPException(422, str(exc)) from exc
         derivatives[digest] = generated
     batches = [prepared] if group else [[item] for item in prepared]
     created = []
-    # Content-addressed originals are immutable and can be safely reused.
-    for filename, content, media, pages, digest in prepared:
-        path = DATA / "files" / digest
-        if not path.exists():
-            path.write_bytes(content)
+    blobs = {digest: content for _, content, _, _, digest in prepared}
     for batch in batches:
         name = title.strip() or Path(batch[0][0]).stem
         author = composer.strip()
         notes = ""
         if batch[0][4] in automatic_sources:
             # Existing camera clients send this generated title, not a user edit.
-            placeholder = (client_upload_id is not None and group and re.fullmatch(
-                r"Captured score \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?: [0-9a-f]{8})?", title.strip()
-            ))
+            placeholder = client_upload_id is not None and group and CAMERA_TITLE.fullmatch(title.strip())
             if not title.strip() or placeholder or not author:
                 metadata = recognize_metadata(derivatives[batch[0][4]][0][3], wait=True)
                 if (not title.strip() or placeholder) and metadata["title"]:
@@ -299,22 +344,23 @@ def upload(
             generated = derivatives.get(digest)
             for number, recipe_json, side, png in generated or []:
                 page_digest = hashlib.sha256(png).hexdigest()
-                path = DATA / "files" / page_digest
-                if not path.exists():
-                    path.write_bytes(png)
+                blobs[page_digest] = png
                 doc.prepared_pages.append(PreparedPage(
                     id=str(uuid.uuid4()), source_file=source, source_page=number,
                     position=len(doc.prepared_pages), digest=page_digest,
                     recipe=recipe_json, side=side,
                 ))
         created.append(doc)
-    if receipt is not None:
-        db.flush()
-        response = [describe(doc) for doc in created]
-        receipt.response = json.dumps(response)
+    # Database writes precede the filesystem lock in both upload and deletion.
+    db.flush()
+    with archive_files():
+        write_blobs(blobs)
+        if receipt is not None:
+            response = [describe(doc) for doc in created]
+            receipt.response = json.dumps(response)
         db.commit()
+    if receipt is not None:
         return response
-    db.commit()
     return [describe(doc) for doc in created]
 
 
@@ -353,6 +399,85 @@ def update(document_id: str, values: Metadata, db: Session = Depends(session)):
     return describe(doc)
 
 
+class ReprocessOptions(BaseModel):
+    expected_pages: list[uuid.UUID] | None = Field(default=None, max_length=400)
+
+
+@app.post("/api/documents/{document_id}/reprocess")
+def reprocess_document(document_id: str, options: ReprocessOptions | None = None, db: Session = Depends(session)):
+    doc = db.get(Document, document_id)
+    if not doc:
+        raise HTTPException(404, "Document not found.")
+    sources = [(file.id, file.digest, file.media_type, file.pages) for file in doc.files]
+    previous_pages = [page.id for page in doc.prepared_pages]
+    if not sources or len(sources) > 100 or any(media == "application/pdf" for _, _, media, _ in sources):
+        raise HTTPException(422, "Automatic reprocessing supports image-only documents.")
+    if options and options.expected_pages is not None and previous_pages != [str(id) for id in options.expected_pages]:
+        raise HTTPException(409, "Prepared pages changed. Refresh the score before reprocessing.")
+    needs_metadata = bool(CAMERA_TITLE.fullmatch(doc.work.title.strip())) or not doc.work.composer.strip()
+    # Do expensive work without holding database row/write locks or changing the archive.
+    db.rollback()
+    outputs = []
+    derivative_size = 0
+    original_size = 0
+    try:
+        for source_id, digest, media, count in sources:
+            with (DATA / "files" / digest).open("rb") as source:
+                content = source.read(MAX_FILE + 1)
+            original_size += len(content)
+            if len(content) > MAX_FILE or original_size > MAX_BATCH:
+                raise HTTPException(413, "Originals exceed the reprocessing size limit.")
+            if hashlib.sha256(content).hexdigest() != digest:
+                raise HTTPException(422, "An original file failed its integrity check. Existing pages were kept.")
+            for number, recipe, side, png in prepared_images(content, media, count, FileRecipe(), True):
+                derivative_size += len(png)
+                if derivative_size > MAX_BATCH or len(outputs) >= 400:
+                    raise HTTPException(413, "Prepared import exceeds 250 MB or 400 output pages.")
+                outputs.append((source_id, number, recipe, side, png))
+        metadata = recognize_metadata(outputs[0][4], wait=True) if needs_metadata else None
+    except FileNotFoundError as exc:
+        raise HTTPException(409, "An original file is no longer available. Refresh the score.") from exc
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    doc = db.scalar(select(Document).where(Document.id == document_id).with_for_update())
+    if not doc:
+        raise HTTPException(404, "Document was deleted while reprocessing.")
+    db.refresh(doc, ["files", "prepared_pages"])
+    if (previous_pages != [page.id for page in doc.prepared_pages]
+            or sources != [(file.id, file.digest, file.media_type, file.pages) for file in doc.files]):
+        raise HTTPException(409, "The document changed while reprocessing. Existing pages were kept.")
+    work = db.scalar(select(Work).where(Work.id == doc.work_id).with_for_update())
+    # Re-read metadata after OCR so concurrent manual edits cannot be overwritten.
+    db.refresh(work)
+    if metadata:
+        if CAMERA_TITLE.fullmatch(work.title.strip()) and metadata["title"]:
+            work.title = doc.title = metadata["title"]
+        if not work.composer.strip() and metadata["composer"]:
+            work.composer = metadata["composer"]
+    notes = "".join(line for line in work.notes.splitlines(keepends=True) if not line.startswith("Automatic import: "))
+    if metadata and metadata["warning"] and (CAMERA_TITLE.fullmatch(work.title.strip()) or not work.composer.strip()):
+        notes += ("" if not notes or notes.endswith("\n") else "\n") + "Automatic import: " + metadata["warning"]
+    work.notes = notes[:10000]
+    old_digests = {page.digest for page in doc.prepared_pages}
+    db.execute(delete(PreparedPage).where(PreparedPage.document_id == document_id))
+    db.expire(doc, ["prepared_pages"])
+    blobs = {}
+    for position, (source_id, number, recipe, side, png) in enumerate(outputs):
+        digest = hashlib.sha256(png).hexdigest()
+        blobs[digest] = png
+        db.add(PreparedPage(id=str(uuid.uuid4()), document_id=document_id, source_file_id=source_id,
+                            source_page=number, position=position,
+                            digest=digest, recipe=recipe, side=side))
+    db.flush()
+    db.expire(doc, ["prepared_pages"])
+    response = describe(doc)
+    with archive_files():
+        write_blobs(blobs)
+        db.commit()
+        remove_unreferenced_blobs(db, old_digests)
+    return response
+
+
 @app.get("/api/files/{file_id}")
 def original(file_id: str, db: Session = Depends(session)):
     file = db.get(SourceFile, file_id)
@@ -360,6 +485,27 @@ def original(file_id: str, db: Session = Depends(session)):
         raise HTTPException(404, "File not found.")
     return FileResponse(DATA / "files" / file.digest, media_type=file.media_type,
                         filename=file.filename, content_disposition_type="inline")
+
+
+@app.delete("/api/documents/{document_id}")
+def delete_document(document_id: str, db: Session = Depends(session)):
+    doc = db.scalar(select(Document).where(Document.id == document_id).with_for_update())
+    if not doc:
+        raise HTTPException(404, "Document not found.")
+    work_id = doc.work_id
+    digests = set(db.scalars(select(SourceFile.digest).where(SourceFile.document_id == document_id)))
+    digests.update(db.scalars(select(PreparedPage.digest).where(PreparedPage.document_id == document_id)))
+    db.execute(delete(PreparedPage).where(PreparedPage.document_id == document_id))
+    db.execute(delete(SourceFile).where(SourceFile.document_id == document_id))
+    db.execute(delete(Document).where(Document.id == document_id))
+    if not db.scalar(select(Document.id).where(Document.work_id == work_id)):
+        db.execute(delete(Work).where(Work.id == work_id))
+    db.flush()
+    with archive_files():
+        db.commit()
+        remove_unreferenced_blobs(db, digests)
+    # Immutable upload receipts remain valid acknowledgements and never recreate data.
+    return {"deleted": document_id}
 
 
 @app.get("/api/prepared-pages/{page_id}")

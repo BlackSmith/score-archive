@@ -10,12 +10,14 @@ PDFs and scans, prepare readable pages, and take your selected scores offline.
 
 - **Organize your library:** cards or a table, title/composer search, instrument
   filters, reusable colored tags and duplicate detection.
+- **Delete from the server:** open a score's details and choose **Delete from server…**,
+  then confirm permanent deletion. Downloaded tablet copies remain separate.
 - **Preserve originals:** imported files remain byte-for-byte unchanged; rotations,
   crops, spread splits and cleaned pages are stored separately.
 - **Read comfortably:** tap to turn pages, switch between original/prepared
   versions, and enter fullscreen with supported screen-awake behavior.
 - **Prepare scans:** respect EXIF orientation, rotate, crop, split photographed
-  spreads, and suggest title/composer with local Tesseract OCR.
+  spreads or side-by-side sheets, and suggest title/composer with local Tesseract OCR.
 - **Use Android online or offline:** one library combines server and downloaded
   scores automatically, with availability indicators and local-copy controls.
 - **Capture without interruptions:** continuous camera preview, page thumbnails,
@@ -151,6 +153,11 @@ before publishing or transitioning an existing debug installation.
   naturally by filename before upload; PDFs cannot be combined this way.
 - Exact file duplicates reject the whole upload with HTTP 409.
 - Originals are content-addressed and kept unchanged.
+- In a score's details, **Delete from server…** opens a confirmation dialog naming
+  the score. Confirming removes its server document, originals and prepared pages,
+  except file bytes still referenced by another score. Existing tablet downloads
+  are not deleted or revoked; remove those separately with **Remove local copy**.
+  Server deletion is unavailable for offline/local-only scores.
 - Composer fields suggest existing names from the library, while allowing new names.
 - Tags suggest existing values and appear as consistently colored chips. Use
   Enter or comma to add a tag, or select a suggestion; remove a chip with its × button.
@@ -192,8 +199,9 @@ Android camera queue) are processed on the server before the upload completes:
 
 1. Apply EXIF orientation once, then detect quarter-turn rotation with Tesseract
    orientation detection, header readability, and a conservative staff-direction fallback.
-2. Detect paper/content bounds with a safety margin. Split a landscape spread
-   only when a central whitespace gutter and notation on both sides are detected.
+2. Detect shaded paper against its background with adaptive brightness separation.
+   Split rows of up to eight side-by-side sheets only at detected gutters with
+   horizontal notation in every resulting part; retain safety margins.
 3. Store grayscale, gently contrast-adjusted PNG pages in reading order, retaining
    source mappings and the exact preparation recipe. Originals remain unchanged.
 4. Read title/composer from the first resulting page of each document. Recognized
@@ -203,16 +211,46 @@ Android camera queue) are processed on the server before the upload completes:
    explicitly supplied metadata is otherwise preserved. OCR failures keep the
    fallback title and add a warning to the document's notes.
 
+Orientation checks first isolate paper from the background and compare readable
+text in the upper half, so dark desks do not hide the header from the detector.
+Local contrast and directional projection peaks distinguish notation from shadows.
+Decorative low-confidence symbols are excluded from metadata lines; clipped
+author text is not guessed and missing authors produce a review warning.
+
 Manual web preparation settings always take precedence, including disabling
 preparation. PDFs keep their existing opt-in preparation behavior. Existing
-archive entries are not automatically reprocessed. Processing is synchronous;
+archive entries are not reprocessed merely by deploying a new version. Processing is synchronous;
 large camera batches can take longer than a proxy/client timeout. Android's
 upload UUID receipts allow retries to recover the completed response without
 creating or processing the same import twice.
 
 Detection is heuristic: ambiguous rotation/layout is left unchanged. Perspective
-correction, fine-angle deskew, and arbitrary grids of more than two pages per
-photograph are not supported.
+correction, fine-angle deskew, arbitrary multi-row grids, and automatic removal
+of overlaps between photographs are not supported. Clipped/overlapping portions
+may remain attached to a detected sheet; always review prepared output. Missing
+notes outside the photographed area are never reconstructed.
+
+### Reprocessing existing photographs
+
+Open **Score details → Reprocess photographs…** for an image-only server document,
+then confirm. The server re-reads immutable originals, retries automatic geometry
+and OCR, and replaces the prepared pages only after all processing succeeds.
+Original bytes/IDs, document identity and creation time remain unchanged. Saved
+manual metadata is kept; only generated camera titles and empty composer fields
+may be filled. Existing `Automatic import:` warnings are replaced without removing
+personal notes. Save unsaved form edits before reprocessing.
+
+The API is `POST /api/documents/{id}/reprocess`, optionally with
+`{"expected_pages": ["current-prepared-page-uuid"]}` (or an empty list for an
+unprepared document). Stale/conflicting page sets return 409 rather than replacing
+newer work. Missing/corrupt originals, processing/size failures, or transaction
+failures leave the previous prepared pages intact. Deleted documents are not
+recreated and upload receipts remain immutable acknowledgements.
+
+Reprocessing is unavailable offline, for local-only downloads, or for PDFs.
+Tablet downloads are independent snapshots: remove and download a local copy
+again to obtain newly prepared pages. Long requests may outlive client/proxy
+timeouts; refresh the server document before retrying.
 One set of metadata applies to an upload batch; import unrelated works separately.
 Preparation is currently configured during import, not on existing archive items.
 Perspective correction, arbitrary-angle deskewing, and automatic stain removal

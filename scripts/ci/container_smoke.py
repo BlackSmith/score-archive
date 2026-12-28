@@ -148,6 +148,18 @@ def seed(base_url, state_file):
         body=json.dumps({"title": title}).encode(),
         headers={"Content-Type": "application/json"},
     )
+    previous_prepared_id = document["prepared_pages"][0]["id"]
+    reprocessed = json.loads(request(
+        base_url, f'/api/documents/{document["id"]}/reprocess', method="POST",
+        body=json.dumps({"expected_pages": [previous_prepared_id]}).encode(),
+        headers={"Content-Type": "application/json"},
+    ))
+    require(reprocessed["id"] == document["id"] and reprocessed["files"] == document["files"],
+            "Reprocessing changed the document/original identities.")
+    require(reprocessed["title"] == title, "Reprocessing overwrote manually saved metadata.")
+    require(len(reprocessed["prepared_pages"]) == 1, "Reprocessing did not create prepared output.")
+    request(base_url, f"/api/prepared-pages/{previous_prepared_id}", status=404)
+    document = reprocessed
     prepared_id = document["prepared_pages"][0]["id"]
     state = {
         "document_id": document["id"],
@@ -157,6 +169,19 @@ def seed(base_url, state_file):
         "original": base64.b64encode(original).decode(),
         "prepared": base64.b64encode(request(base_url, f"/api/prepared-pages/{prepared_id}")).decode(),
     }
+    removable = fixture_png()
+    remove_body, remove_headers = multipart(removable, str(uuid.uuid4()))
+    removable_doc = json.loads(request(
+        base_url, "/api/documents", method="POST", body=remove_body, headers=remove_headers, status=201
+    ))[0]
+    removed = json.loads(request(base_url, f'/api/documents/{removable_doc["id"]}', method="DELETE"))
+    require(removed == {"deleted": removable_doc["id"]}, "Server deletion was not acknowledged.")
+    request(base_url, f'/api/files/{removable_doc["files"][0]["id"]}', status=404)
+    request(base_url, f'/api/prepared-pages/{removable_doc["prepared_pages"][0]["id"]}', status=404)
+    replay = json.loads(request(
+        base_url, "/api/documents", method="POST", body=remove_body, headers=remove_headers, status=201
+    ))
+    require(replay[0]["id"] == removable_doc["id"], "Deleted upload receipt was not preserved.")
     verify(base_url, state)
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps(state), encoding="utf-8")

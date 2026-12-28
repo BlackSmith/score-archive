@@ -3,7 +3,8 @@ import io
 import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from contextlib import contextmanager
+from threading import Barrier, Event
 
 import pymupdf
 import pytest
@@ -33,19 +34,158 @@ def image(color):
     return stream.getvalue()
 
 
-def test_packaged_tablet_cors(client):
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_packaged_tablet_cors(client, method):
     origin = "https://offline.scorearchive.invalid"
     response = client.get("/api/documents", headers={"Origin": origin})
     assert response.headers["access-control-allow-origin"] == origin
     response = client.options("/api/documents/example", headers={
         "Origin": origin,
-        "Access-Control-Request-Method": "PATCH",
+        "Access-Control-Request-Method": method,
         "Access-Control-Request-Headers": "content-type",
     })
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == origin
     response = client.get("/api/documents", headers={"Origin": "https://untrusted.example"})
     assert "access-control-allow-origin" not in response.headers
+
+
+def test_delete_removes_document_metadata_and_unreferenced_blobs(client):
+    import backend.app
+    content = image("yellow")
+    response = client.post("/api/documents", files={"files": ("scan.jpg", content)},
+                           data={"preparation": json.dumps([{"enabled": True, "pages": [
+                               {"page": 0, "split": .5}
+                           ]}])})
+    doc = response.json()[0]
+    with backend.app.Session(backend.app.engine) as db:
+        digests = {item.digest for item in db.query(backend.app.SourceFile).all()}
+        digests.update(item.digest for item in db.query(backend.app.PreparedPage).all())
+    assert all((backend.app.DATA / "files" / digest).exists() for digest in digests)
+    deleted = client.delete(f"/api/documents/{doc['id']}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": doc["id"]}
+    assert client.get("/api/documents").json() == []
+    for file in doc["files"]:
+        assert client.get(f"/api/files/{file['id']}").status_code == 404
+    for page in doc["prepared_pages"]:
+        assert client.get(f"/api/prepared-pages/{page['id']}").status_code == 404
+    assert not any((backend.app.DATA / "files" / digest).exists() for digest in digests)
+    with backend.app.Session(backend.app.engine) as db:
+        for model in (backend.app.Work, backend.app.Document, backend.app.SourceFile, backend.app.PreparedPage):
+            assert db.query(model).count() == 0
+    assert client.delete(f"/api/documents/{doc['id']}").status_code == 404
+    assert client.delete("/api/documents/missing").status_code == 404
+    assert client.post("/api/documents", files={"files": ("scan.jpg", content)},
+                       data={"preparation": json.dumps([{"enabled": False}])}).status_code == 201
+
+
+def test_delete_keeps_blob_shared_between_original_and_prepared_pages(client):
+    import backend.app
+    first = client.post("/api/documents", files={"files": ("first.jpg", image("white"))},
+                        data={"preparation": json.dumps([{"enabled": True}])}).json()[0]
+    png = client.get(f"/api/prepared-pages/{first['prepared_pages'][0]['id']}").content
+    second = client.post("/api/documents", files={"files": ("second.png", png)},
+                         data={"preparation": json.dumps([{"enabled": True}])}).json()[0]
+    assert client.delete(f"/api/documents/{first['id']}").status_code == 200
+    assert client.get(f"/api/files/{second['files'][0]['id']}").content == png
+    assert client.get(f"/api/prepared-pages/{second['prepared_pages'][0]['id']}").content == png
+    assert len(client.get("/api/documents").json()) == 1
+    assert client.delete(f"/api/documents/{second['id']}").status_code == 200
+    assert list((backend.app.DATA / "files").iterdir()) == []
+
+
+def test_delete_retains_work_used_by_another_document(client):
+    import backend.app
+    doc = client.post("/api/documents", files={"files": ("first.jpg", image("white"))},
+                      data={"preparation": json.dumps([{"enabled": False}])}).json()[0]
+    with backend.app.Session(backend.app.engine) as db:
+        original = db.get(backend.app.Document, doc["id"])
+        other_id = str(uuid.uuid4())
+        db.add(backend.app.Document(id=other_id, work_id=original.work_id,
+                                   title="Other edition", created_at=original.created_at))
+        db.commit()
+    assert client.delete(f"/api/documents/{doc['id']}").status_code == 200
+    with backend.app.Session(backend.app.engine) as db:
+        assert db.get(backend.app.Work, doc["work_id"]) is not None
+        assert db.get(backend.app.Document, other_id) is not None
+    assert client.delete(f"/api/documents/{other_id}").status_code == 200
+    with backend.app.Session(backend.app.engine) as db:
+        assert db.get(backend.app.Work, doc["work_id"]) is None
+
+
+def test_deleted_camera_upload_receipt_acknowledges_retry_without_resurrection(client):
+    import backend.app
+    files = {"files": ("camera.jpg", image("white"))}
+    data = {"client_upload_id": str(uuid.uuid4()), "preparation": json.dumps([{"enabled": False}])}
+    response = client.post("/api/documents", files=files, data=data)
+    assert response.status_code == 201
+    doc = response.json()[0]
+    assert client.delete(f"/api/documents/{doc['id']}").status_code == 200
+    retry = client.post("/api/documents", files=files, data=data)
+    assert retry.status_code == 201
+    assert retry.json() == response.json()
+    assert client.get("/api/documents").json() == []
+    assert list((backend.app.DATA / "files").iterdir()) == []
+
+
+def test_failed_delete_commit_preserves_records_and_files(client, monkeypatch):
+    import backend.app
+    doc = client.post("/api/documents", files={"files": ("scan.jpg", image("white"))},
+                      data={"preparation": json.dumps([{"enabled": True}])}).json()[0]
+    paths = list((backend.app.DATA / "files").iterdir())
+    original_commit = backend.app.Session.commit
+
+    def fail(_):
+        raise RuntimeError("Simulated commit failure.")
+
+    monkeypatch.setattr(backend.app.Session, "commit", fail)
+    with pytest.raises(RuntimeError, match="Simulated commit failure"):
+        client.delete(f"/api/documents/{doc['id']}")
+    monkeypatch.setattr(backend.app.Session, "commit", original_commit)
+    assert client.get("/api/documents").json()[0]["id"] == doc["id"]
+    assert all(path.exists() for path in paths)
+    assert client.get(f"/api/files/{doc['files'][0]['id']}").status_code == 200
+
+
+@pytest.mark.parametrize("first_operation", ["upload", "delete"])
+def test_delete_during_upload_keeps_referenced_blob(client, monkeypatch, first_operation):
+    import backend.app
+    first = client.post("/api/documents", files={"files": ("first.jpg", image("white"))},
+                        data={"preparation": json.dumps([{"enabled": True}])}).json()[0]
+    png = client.get(f"/api/prepared-pages/{first['prepared_pages'][0]['id']}").content
+    acquired = Event()
+    release = Event()
+    archive_files = backend.app.archive_files
+
+    @contextmanager
+    def paused():
+        with archive_files():
+            if not acquired.is_set():
+                acquired.set()
+                assert release.wait(timeout=5)
+            yield
+
+    monkeypatch.setattr(backend.app, "archive_files", paused)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            if first_operation == "upload":
+                upload = pool.submit(client.post, "/api/documents", files={"files": ("second.png", png)},
+                                     data={"preparation": json.dumps([{"enabled": False}])})
+            else:
+                deletion = pool.submit(client.delete, f"/api/documents/{first['id']}")
+            assert acquired.wait(timeout=5)
+            if first_operation == "upload":
+                deletion = pool.submit(client.delete, f"/api/documents/{first['id']}")
+            else:
+                upload = pool.submit(client.post, "/api/documents", files={"files": ("second.png", png)},
+                                     data={"preparation": json.dumps([{"enabled": False}])})
+        finally:
+            release.set()
+        second = upload.result(timeout=10)
+        assert second.status_code == 201
+        assert deletion.result(timeout=10).status_code == 200
+    assert client.get(f"/api/files/{second.json()[0]['files'][0]['id']}").content == png
 
 
 def test_upload_edit_and_original(client):

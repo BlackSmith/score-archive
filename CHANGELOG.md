@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-28
+
+### Added
+
+- Add confirmed reprocessing of existing image scores from immutable originals,
+  with atomic page replacement, stale-document conflict checks, preserved manual
+  metadata and tablet snapshots, and safe blob publication/cleanup.
+- Add confirmed server-side score deletion from score details in card/table
+  libraries, with a keyboard-accessible confirmation dialog, offline safeguards
+  and clear separation from removing tablet downloads.
+- Remove deleted documents, unused work records and unreferenced original/prepared
+  files; preserve shared blobs and upload acknowledgements, with serialized blob
+  publication/removal and deletion/concurrent-upload regression coverage.
+
+### Fixed
+
+- Detect shaded paper before orientation OCR, use adaptive contrast/notation
+  evidence, and split rows of multiple photographed sheets instead of only spreads.
+- Exclude decorative logo noise and clipped author fragments from metadata;
+  report missing composer metadata rather than accepting a truncated name.
+
 ## [0.4.1] - 2026-12-28
 
 ### Fixed

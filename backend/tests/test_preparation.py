@@ -31,6 +31,8 @@ def test_geometry_and_split_order():
 @pytest.mark.parametrize("values", [
     {"rotation": 45}, {"crop": (0, 0, 0, 1)}, {"crop": (-.1, 0, 1, 1)},
     {"crop": (0, 0, 1.1, 1)}, {"split": 0}, {"split": float("nan")},
+    {"splits": [.5, .4]}, {"splits": [.5, .5]}, {"splits": [float("nan")]},
+    {"splits": [.01]}, {"split": .5, "splits": [.3, .7]},
 ])
 def test_invalid_geometry(values):
     with pytest.raises(ValidationError):
@@ -247,3 +249,58 @@ def test_metadata_slot_policy_preserves_nonblocking_preview_and_waiting_import(m
     recognize_metadata(content.getvalue(), wait=wait)
     assert acquired == [{"blocking": wait}]
     assert released == [True]
+
+
+def test_multiple_splits_preserve_pixels_and_reading_order():
+    image = Image.new("RGB", (400, 200), "white")
+    for index, color in enumerate(["red", "green", "blue", "yellow"]):
+        image.paste(color, (index * 100, 0, (index + 1) * 100, 200))
+    result = list(prepare_page(image, PageRecipe(page=0, splits=[.25, .5, .75])))
+    assert [side for side, _ in result] == ["part-1", "part-2", "part-3", "part-4"]
+    for index, (_, content) in enumerate(result):
+        with Image.open(io.BytesIO(content)) as part:
+            assert part.size == (100, 200)
+            assert part.getpixel((50, 100)) == image.getpixel((index * 100 + 50, 100))
+
+
+def test_shaded_multi_sheet_photo_rotates_crops_and_splits_without_osd(monkeypatch):
+    from PIL import ImageEnhance
+    monkeypatch.setattr("backend.preparation.shutil.which", lambda _: None)
+    paper = Image.new("RGB", (1800, 900), "white")
+    for index in range(3):
+        paper.paste(scan(), (index * 600, 0))
+    paper = ImageEnhance.Brightness(paper).enhance(.6)
+    photo = Image.new("RGB", (2000, 1300), "#222222")
+    photo.paste(paper, (100, 200))
+    rotated = photo.rotate(90, expand=True)
+    recipe = automatic_recipe(rotated)
+    assert recipe.rotation == 90
+    assert len(recipe.splits) == 2
+    assert recipe.crop[0] > 0 and recipe.crop[1] > 0
+    assert [side for side, _ in prepare_page(rotated, recipe)] == ["part-1", "part-2", "part-3"]
+
+
+def test_partial_author_at_page_edge_is_not_guessed():
+    lines = [
+        {"text": "EXAMPLE HEADER", "left": 200, "right": 700, "top": 30, "height": 40, "confidence": 96},
+        {"text": "Example Writ", "left": 900, "right": 999, "top": 80, "height": 15, "confidence": 90},
+    ]
+    assert metadata_from_lines(lines, 1000, 1500) == {"title": "EXAMPLE HEADER", "composer": ""}
+
+
+def test_low_confidence_tall_logo_is_excluded_from_metadata_line(monkeypatch):
+    monkeypatch.setattr("backend.preparation.shutil.which", lambda _: "/usr/bin/tesseract")
+    tsv = (
+        "level\tblock_num\tpar_num\tline_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "5\t1\t1\t1\t10\t30\t50\t67\t61\toe\n"
+        "5\t1\t1\t1\t100\t30\t200\t39\t96\tEXAMPLE\n"
+        "5\t1\t1\t1\t310\t30\t200\t42\t96\tHEADER\n"
+    )
+    monkeypatch.setattr("backend.preparation.subprocess.run", lambda *args, **kwargs:
+                        SimpleNamespace(returncode=0, stdout=tsv.encode()))
+    buffer = io.BytesIO()
+    Image.new("RGB", (1000, 1500), "white").save(buffer, "PNG")
+    result = recognize_metadata(buffer.getvalue())
+    assert result["title"] == "EXAMPLE HEADER"
+    assert result["composer"] == ""
+    assert "Composer" in result["warning"]

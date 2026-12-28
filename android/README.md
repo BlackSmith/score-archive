@@ -177,6 +177,24 @@ The trash icon (**Remove local copy**) frees local storage without deleting anyt
 server. The score remains in the online library and is hidden when disconnected.
 Availability filters select all scores, downloaded scores, or server-only scores.
 
+To delete a score from the server, connect and open its **Score details** using
+the card's menu or the table's **Edit** button. Choose **Delete from server…**
+and confirm the named score. This permanently deletes the server document and
+its unshared original/prepared files, not downloaded copies on this or other
+tablets. Use **Remove local copy** separately to remove a tablet snapshot.
+Server deletion is unavailable offline or for a score that exists only locally.
+Deploy the matching backend and rebuild/install the APK's bundled frontend to
+make the action available on tablets.
+
+For an image-only server score, **Score details → Reprocess photographs…** retries
+rotation, adaptive paper cropping, side-by-side sheet splitting and metadata OCR
+from the stored originals. Confirm replacement of the prepared pages; save any
+unsaved edits first. Saved manual metadata and original images are preserved.
+Review the output, especially clipped pages and overlapping shots. Missing author
+text produces a warning instead of a guessed name. Reprocessing does not update
+existing tablet downloads: remove and download a snapshot again for the new pages.
+The action requires a connection and the matching backend/APK version.
+
 Downloads belong to their exact configured server URL. Switching servers does
 not mix their libraries. Using another address for the same server creates a
 separate local library.

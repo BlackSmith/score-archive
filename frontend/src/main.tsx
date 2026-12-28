@@ -5,6 +5,8 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { ComposerInput, parseTags, TagChip, TagsInput, uniqueValues } from "./MetadataInputs";
 import { ImportForm } from "./ImportForm";
 import { Icon } from "./Icon";
+import { DeleteConfirmation } from "./DeleteConfirmation";
+import { ReprocessConfirmation } from "./ReprocessConfirmation";
 import { apiFetch, apiUrl, isTablet, setTabletServer, tabletAction, TabletState } from "./tablet";
 import "./style.css";
 
@@ -228,6 +230,13 @@ function App() {
   const [selected, setSelected] = useState<Score | null>(null);
   const [viewing, setViewing] = useState<Score | null>(null);
   const [saving, setSaving] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<{ score: Score; server: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [pendingReprocess, setPendingReprocess] = useState<{ score: Score; server: string } | null>(null);
+  const [reprocessing, setReprocessing] = useState(false);
+  const [reprocessError, setReprocessError] = useState("");
+  const tabletServer = useRef("");
   const refresh = async () => {
     if (isTablet) { tabletAction("refresh"); return; }
     try { setScores(await request<Score[]>("/api/documents")); }
@@ -238,12 +247,18 @@ function App() {
     if (!isTablet) { void refresh(); return; }
     const receive = (event: Event) => {
       const state = (event as CustomEvent<TabletState<Score>>).detail;
+      if (tabletServer.current && tabletServer.current !== state.server) {
+        setSelected(null); setShowUpload(false);
+      }
       setTabletServer(state.server);
+      tabletServer.current = state.server;
       setTablet(state);
       setScores(state.documents);
       setError(state.error || "");
       setLoading(false);
       if (!state.online) { setShowUpload(false); setSelected(null); setAvailability(value => value === "server" ? "all" : value); }
+      setPendingDelete(current => !state.online || current?.server !== state.server ? null : current);
+      setPendingReprocess(current => !state.online || current?.server !== state.server ? null : current);
     };
     window.addEventListener("tablet-state", receive);
     tabletAction("refresh");
@@ -272,7 +287,7 @@ function App() {
   }
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (offline) return;
+    if (offline || reprocessing || deleting) return;
     setSaving(true); setError("");
     const data = Object.fromEntries(new FormData(event.currentTarget));
     try {
@@ -282,6 +297,41 @@ function App() {
       setSelected(null); await refresh();
     } catch (e) { setError((e as Error).message); }
     finally { setSaving(false); }
+  }
+  async function deleteScore() {
+    if (!pendingDelete || deleting || reprocessing || offline || saving) return;
+    const { score, server } = pendingDelete;
+    if (isTablet && (tabletServer.current !== server || !score.remote_available)) return;
+    setDeleting(true); setDeleteError("");
+    try {
+      const response = await apiFetch(`/api/documents/${encodeURIComponent(score.id)}`, { method: "DELETE" });
+      if (!response.ok && response.status !== 404) {
+        const body = await response.json().catch(() => null);
+        throw new Error(typeof body?.detail === "string" ? body.detail : `Deletion failed (${response.status}).`);
+      }
+      if (isTablet && tabletServer.current !== server) return;
+      setSelected(null); setPendingDelete(null);
+      if (isTablet) await refresh();
+      else setScores(current => current.filter(item => item.id !== score.id));
+    } catch (e) {
+      if (!isTablet || tabletServer.current === server) setDeleteError((e as Error).message);
+    } finally { setDeleting(false); }
+  }
+  async function reprocessScore() {
+    if (!pendingReprocess || reprocessing || deleting || saving || offline) return;
+    const { score, server } = pendingReprocess;
+    if (isTablet && (tabletServer.current !== server || !score.remote_available)) return;
+    setReprocessing(true); setReprocessError("");
+    try {
+      await request<Score>(`/api/documents/${encodeURIComponent(score.id)}/reprocess`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_pages: score.prepared_pages?.map(page => page.id) || [] }),
+      });
+      if (isTablet && tabletServer.current !== server) return;
+      setSelected(null); setPendingReprocess(null); await refresh();
+    } catch (e) {
+      if (!isTablet || tabletServer.current === server) setReprocessError((e as Error).message);
+    } finally { setReprocessing(false); }
   }
   const status = (score: Score) => isTablet && <span className={`download-status ${score.local_available ? "downloaded" : ""}`}><span aria-hidden="true">{score.local_available ? "↓" : "☁"}</span> {score.local_available ? "Downloaded" : "Online only"}</span>;
   const localActions = (score: Score) => isTablet && <div className="local-actions" aria-label={`Local storage for ${score.title}`}>
@@ -377,7 +427,7 @@ function App() {
       <ImportForm composers={composers} tags={tagSuggestions} onUpload={upload} uploading={uploading} error={error} />
     </section></div>}
     {!offline && selected && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="edit-title">
-      <header><h2 id="edit-title">Score details</h2><button disabled={saving} onClick={() => setSelected(null)} aria-label="Close details">×</button></header>
+      <header><h2 id="edit-title">Score details</h2><button disabled={saving || deleting || reprocessing} onClick={() => setSelected(null)} aria-label="Close details">×</button></header>
       <form onSubmit={save}>
         <label>Title<input name="title" defaultValue={selected.title} required maxLength={300} /></label>
         <ComposerInput suggestions={composers} initialValue={selected.composer} />
@@ -386,9 +436,21 @@ function App() {
         <label>Notes<textarea name="notes" defaultValue={selected.notes} maxLength={10000} /></label>
         <div className="originals">{selected.files.map(file => <a key={file.id} href={apiUrl(`/api/files/${file.id}`)} target="_blank" rel="noreferrer">{file.filename} ↗</a>)}</div>
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="accent wide" disabled={saving}>{saving ? "Saving…" : "Save changes"}</button>
+        <button className="accent wide" disabled={saving || deleting || reprocessing}>{saving ? "Saving…" : "Save changes"}</button>
       </form>
+      {selected.files.length > 0 && selected.files.every(file => file.media_type !== "application/pdf") && <button className="wide server-delete"
+        type="button" disabled={saving || deleting || reprocessing} onClick={() => {
+          setReprocessError(""); setPendingReprocess({ score: selected, server: isTablet ? tablet.server : "" });
+        }}>Reprocess photographs…</button>}
+      <button className="danger wide server-delete" type="button" disabled={saving || deleting || reprocessing}
+        onClick={() => { setDeleteError(""); setPendingDelete({ score: selected, server: isTablet ? tablet.server : "" }); }}>
+        Delete from server…
+      </button>
     </section></div>}
+    {pendingDelete && <DeleteConfirmation title={pendingDelete.score.title} busy={deleting} error={deleteError}
+      onCancel={() => { if (!deleting) setPendingDelete(null); }} onConfirm={() => void deleteScore()} />}
+    {pendingReprocess && <ReprocessConfirmation title={pendingReprocess.score.title} busy={reprocessing} error={reprocessError}
+      onCancel={() => { if (!reprocessing) setPendingReprocess(null); }} onConfirm={() => void reprocessScore()} />}
   </div>;
 }
 
