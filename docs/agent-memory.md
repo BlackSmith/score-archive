@@ -46,6 +46,17 @@
   overlaps may remain and need review. OCR filters low-confidence oversized logo
   tokens and rejects edge-clipped authors instead of guessing; partial metadata
   creates a review warning.
+- Automatic recipes enable `sharpen` and `trim_fragments`; both default false for
+  backward-compatible explicit/manual recipes. Sharpening is a mild Pillow unsharp
+  mask (radius 1, 70%, threshold 3) after grayscale/contrast, without resizing or
+  despeckling. Fragment trimming runs per split output: a preview-only slanted
+  projection search requires a quiet gutter, horizontal notation on both sides,
+  a narrow neighbor, and ink clipped at the outside edge (not a complete page's
+  blank margin). Whiten the discarded polygon and crop its bounding rectangle;
+  retained pixels are not warped. Ambiguous fragments remain, and overlaps are
+  not deduplicated. Last Christmas's final two pages previously retained narrow
+  right/left neighbors because ordinary splitting rejects tiny parts/portrait
+  layouts and cannot follow slanted gutters.
 - POST `/api/documents/{id}/reprocess` supports existing image-only documents.
   Generate from checksum-verified originals before modifying any rows, then lock
   Document followed by Work, verify source/page snapshots and replace prepared
@@ -76,6 +87,10 @@
 - Tablet sidebar keeps Settings near the bottom; upload-photo count is plain
   status information alongside connection state, not a navigation item.
   Cards are compact and local-download actions are icon-only with accessible labels.
+- Sidebar brand uses a fixed-size decorative inline SVG, not Unicode `𝄞`.
+  The glyph falls back to platform music fonts with ink far taller than its CSS
+  font size (Noto Music: about 76 px at 43 px); Android metrics can clip it.
+  Keep the SVG viewBox/stroke inside explicit bounds and prevent flex shrinking.
 - Server deletion is a separate text action in Score details (card menu/table Edit).
   It uses a native HTML modal dialog, Cancel focused by default, with explicit
   confirmation and error/retry feedback. Do not use window.confirm: Android's

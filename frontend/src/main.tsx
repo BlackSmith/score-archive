@@ -345,7 +345,13 @@ function App() {
   if (viewing) return <Viewer score={viewing} onClose={() => { setViewing(null); if (isTablet) void refresh(); }} />;
   return <div className={`app ${isTablet ? "tablet-app" : ""}`}>
     <aside className="sidebar">
-      <a className="brand" href="/">𝄞 <span>Score Archive<small>YOUR PERSONAL MUSIC LIBRARY</small></span></a>
+      <a className="brand" href="/">
+        <svg className="brand-mark" viewBox="0 0 40 72" fill="none" stroke="currentColor"
+          strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+          <path d="M22 51C8 55 4 41 12 32L25 17C34 4 20 1 19 14C18 27 26 44 26 58C26 70 13 71 13 62C13 57 19 57 19 61M13 44C8 32 30 29 32 41C34 54 13 58 9 44" />
+        </svg>
+        <span>Score Archive<small>YOUR PERSONAL MUSIC LIBRARY</small></span>
+      </a>
       {isTablet && <button className="tablet-menu-toggle" aria-expanded={menuOpen} aria-controls="tablet-navigation" onClick={() => setMenuOpen(open => !open)}>☰ Menu</button>}
       <div className="nav-label">WORKSPACE</div>
       <div className="nav-active">▤ <span>All scores</span><b>{scores.length}</b></div>

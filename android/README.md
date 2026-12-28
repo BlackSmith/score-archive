@@ -190,6 +190,9 @@ For an image-only server score, **Score details → Reprocess photographs…** r
 rotation, adaptive paper cropping, side-by-side sheet splitting and metadata OCR
 from the stored originals. Confirm replacement of the prepared pages; save any
 unsaved edits first. Saved manual metadata and original images are preserved.
+Automatic preparation also applies mild sharpening and removes narrow edge-clipped
+neighboring fragments when gutter and notation evidence agree, including slanted
+boundaries. It does not reconstruct missing notes or remove ambiguous overlaps.
 Review the output, especially clipped pages and overlapping shots. Missing author
 text produces a warning instead of a guessed name. Reprocessing does not update
 existing tablet downloads: remove and download a snapshot again for the new pages.

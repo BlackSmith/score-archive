@@ -4,12 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from pydantic import ValidationError
 
 from backend.preparation import (
     PageRecipe, automatic_recipe, metadata_from_lines, orientation_rotation,
-    prepare_page, recognize_metadata, source_image,
+    prepare_page, recognize_metadata, source_image, _trim_edge_fragment,
 )
 
 
@@ -61,6 +61,86 @@ def test_gentle_cleaning_preserves_tiny_notation_marks():
         assert result.mode == "L"
         assert result.getpixel((40, 50)) == 0
         assert result.getpixel((41, 50)) >= 254
+
+
+def test_sharpening_improves_soft_edges_without_resizing_or_erasing_marks():
+    image = scan().filter(ImageFilter.GaussianBlur(1))
+    image.putpixel((40, 100), (0, 0, 0))
+    before = ImageOps.grayscale(image)
+    _, content = next(prepare_page(image, PageRecipe(page=0, clean=True, sharpen=True)))
+    with Image.open(io.BytesIO(content)) as result:
+        assert result.size == image.size
+        assert result.getpixel((40, 100)) == 0
+        assert result.getpixel((41, 100)) == 255
+        # Compare adjacent samples across an existing blurred horizontal edge.
+        original_edge = before.getpixel((100, 177)) - before.getpixel((100, 180))
+        sharpened_edge = result.getpixel((100, 177)) - result.getpixel((100, 180))
+        assert sharpened_edge > original_edge
+    _, unchanged = next(prepare_page(image, PageRecipe(page=0)))
+    with Image.open(io.BytesIO(unchanged)) as result:
+        assert ImageChops.difference(image, result).getbbox() is None
+
+
+def fragment_pattern(*, left=False, clipped=True, seam=True):
+    """Geometric lines only, with a slanted gutter and optional clipped neighbor."""
+    image = Image.new("RGB", (900, 1200), "white")
+    draw = ImageDraw.Draw(image)
+    for top in (160, 400, 700, 980):
+        for line in range(5):
+            y = top + line * 8
+            boundary = 680 + round(y * .05)
+            end = boundary - 22 if seam else 899
+            draw.line((30, y, end, y), fill="black", width=2)
+            if seam:
+                draw.line((boundary + 22, y, 899 if clipped else 875, y), fill="black", width=2)
+    if seam:
+        draw.line((680, 0, 740, 1199), fill="#666666", width=2)
+    # A tiny isolated mark near the retained page edge must survive the mask.
+    image.putpixel((690, 1050), (0, 0, 0))
+    return ImageOps.mirror(image) if left else image
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_trim_clipped_neighbor_follows_slanted_gutter_and_keeps_real_pixels(left):
+    image = fragment_pattern(left=left)
+    result = _trim_edge_fragment(image)
+    assert 720 <= result.width <= 755
+    assert result.height == image.height
+    if left:
+        # Mirroring back allows the same retained-pixel checks for either edge.
+        result = ImageOps.mirror(result)
+        image = ImageOps.mirror(image)
+    assert result.getpixel((690, 1050)) == (0, 0, 0)
+    assert result.getpixel((720, 20)) == (255, 255, 255)
+    assert ImageChops.difference(result.crop((0, 0, 660, 1200)),
+                                image.crop((0, 0, 660, 1200))).getbbox() is None
+    for top in (160, 400, 700, 980):
+        for line in range(5):
+            y = top + line * 8
+            end = 680 + round(y * .05) - 22
+            assert result.getpixel((end, y)) == image.getpixel((end, y)) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_trim_preserves_complete_narrow_neighbor_with_blank_outer_margin(left):
+    image = fragment_pattern(left=left, clipped=False)
+    assert _trim_edge_fragment(image).size == image.size
+
+
+def test_trim_does_not_infer_fragment_from_aspect_or_continuous_notation():
+    for image in (fragment_pattern(seam=False), scan(), scan(spread=True),
+                  Image.new("RGB", (900, 1200), "white")):
+        assert _trim_edge_fragment(image).size == image.size
+
+
+def test_fragment_trim_is_opt_in_for_explicit_recipes():
+    image = fragment_pattern()
+    _, unchanged = next(prepare_page(image, PageRecipe(page=0, clean=True)))
+    with Image.open(io.BytesIO(unchanged)) as result:
+        assert result.size == image.size
+    _, trimmed = next(prepare_page(image, PageRecipe(page=0, trim_fragments=True)))
+    with Image.open(io.BytesIO(trimmed)) as result:
+        assert 720 <= result.width <= 755
 
 
 def test_metadata_ignores_large_low_confidence_music_marks_and_lyrics():
@@ -118,6 +198,8 @@ def test_automatic_spread_crop_and_page_order(monkeypatch):
     assert 0 < recipe.crop[1] < .08
     assert .73 < recipe.crop[3] < 1
     assert recipe.clean
+    assert recipe.sharpen
+    assert recipe.trim_fragments
     assert [side for side, _ in prepare_page(image, recipe)] == ["left", "right"]
 
 

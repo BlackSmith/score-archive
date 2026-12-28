@@ -10,7 +10,7 @@ import threading
 from statistics import median, pvariance
 
 import pymupdf
-from PIL import Image, ImageChops, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
 MAX_PIXELS = 40_000_000
@@ -24,6 +24,8 @@ class PageRecipe(BaseModel):
     split: float | None = None
     splits: list[float] = Field(default_factory=list, max_length=7)
     clean: bool = False
+    sharpen: bool = False
+    trim_fragments: bool = False
 
     @model_validator(mode="after")
     def valid_geometry(self):
@@ -86,9 +88,13 @@ def prepare_page(image: Image.Image, recipe: PageRecipe):
         parts = [(side, cropped.crop((left, 0, right, cropped.height)))
                  for side, left, right in zip(sides, edges, edges[1:])]
     for side, part in parts:
+        if recipe.trim_fragments:
+            part = _trim_edge_fragment(part)
         if recipe.clean:
             # Deliberately avoid despeckling: tiny dots may be musical notation.
             part = ImageOps.autocontrast(ImageOps.grayscale(part), cutoff=0)
+        if recipe.sharpen:
+            part = part.filter(ImageFilter.UnsharpMask(radius=1, percent=70, threshold=3))
         output = io.BytesIO()
         part.save(output, "PNG")
         yield side, output.getvalue()
@@ -280,6 +286,74 @@ def _page_splits(image: Image.Image):
     return [cut / image.width for cut in accepted]
 
 
+def _trim_edge_fragment(image: Image.Image):
+    """Remove only narrow, edge-clipped neighbors separated by a slanted gutter."""
+    preview = image.copy()
+    preview.thumbnail((1200, 1200))
+    width, height = preview.size
+    if height < 200 or not .55 <= width / height <= 1.15:
+        return image
+    horizontal, vertical = _staff_strength(preview)
+    if horizontal < .015 or horizontal <= vertical * 2:
+        return image
+    top, bottom = round(height * .1), round(height * .9)
+    ink = _ink(preview).crop((0, top, width, bottom))
+    radius = max(2, round(height * .012))
+    best = None
+    for step in range(-10, 11):
+        slope = step / 100
+        aligned = ink.transform(ink.size, Image.Transform.AFFINE,
+                                (1, slope, -slope * ink.height / 2, 0, 1, 0))
+        columns, _ = _profiles(aligned)
+        totals = [0]
+        for value in columns:
+            totals.append(totals[-1] + value)
+        for x in range(round(height * .12), width - round(height * .12)):
+            fragment, main = min(x, width - x), max(x, width - x)
+            if fragment > height * .34 or main < height * .45 or fragment > main * .55:
+                continue
+            score = (totals[x + radius + 1] - totals[x - radius]) / (2 * radius + 1)
+            if score > 20 or (best and score >= best[0]):
+                continue
+            # A gutter must be much quieter than the notation on both sides.
+            adjacent = min(median(columns[max(0, x - round(height * .1)):x - radius]),
+                           median(columns[x + radius + 1:min(width, x + round(height * .1))]))
+            if score >= adjacent * .6:
+                continue
+            best = (score, x, slope)
+    if best is None:
+        return image
+    _, x, slope = best
+    remove_left = x < width / 2
+    fragment_box = (0, 0, x, height) if remove_left else (x, 0, width, height)
+    horizontal, vertical = _staff_strength(preview.crop(fragment_box))
+    if horizontal < .015 or horizontal <= vertical * 2:
+        return image
+    main_box = (x, 0, width, height) if remove_left else (0, 0, x, height)
+    horizontal, vertical = _staff_strength(preview.crop(main_box))
+    if horizontal < .015 or horizontal <= vertical * 2:
+        return image
+    # Real complete sheets have a blank outside margin. Require ink clipped at the
+    # photograph edge, not just a narrow page/aspect ratio or an internal column.
+    edge = ink.crop((0, 0, radius, ink.height) if remove_left
+                    else (width - radius, 0, width, ink.height))
+    _, rows = _profiles(edge)
+    if sum(value >= 80 for value in rows) < len(rows) * .03:
+        return image
+    scale_x = image.width / width
+    top_x = round((x - slope * (top + bottom) / 2) * scale_x)
+    bottom_x = round((x + slope * (height - (top + bottom) / 2)) * scale_x)
+    # Whiten only the discarded neighbor and crop its bounding rectangle. Do not
+    # deskew/resample the retained page or invent notes hidden outside the photo.
+    output = image.copy()
+    draw = ImageDraw.Draw(output)
+    if remove_left:
+        draw.polygon([(0, 0), (top_x - 1, 0), (bottom_x - 1, image.height), (0, image.height)], fill="white")
+        return output.crop((min(top_x, bottom_x), 0, image.width, image.height))
+    draw.polygon([(top_x, 0), (image.width, 0), (image.width, image.height), (bottom_x, image.height)], fill="white")
+    return output.crop((0, 0, max(top_x, bottom_x), image.height))
+
+
 def automatic_recipe(image: Image.Image, page: int = 0):
     """Conservative, reproducible photo preparation; originals are never changed."""
     preview = image.copy()
@@ -294,7 +368,7 @@ def automatic_recipe(image: Image.Image, page: int = 0):
     legacy_split = len(splits) == 1 and .05 <= splits[0] <= .95
     return PageRecipe(page=page, rotation=rotation, crop=crop,
                       split=splits[0] if legacy_split else None,
-                      splits=[] if legacy_split else splits, clean=True)
+                      splits=[] if legacy_split else splits, clean=True, sharpen=True, trim_fragments=True)
 
 
 def metadata_from_lines(lines: list[dict], width: int, height: int):

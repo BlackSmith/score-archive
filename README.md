@@ -202,9 +202,13 @@ Android camera queue) are processed on the server before the upload completes:
 2. Detect shaded paper against its background with adaptive brightness separation.
    Split rows of up to eight side-by-side sheets only at detected gutters with
    horizontal notation in every resulting part; retain safety margins.
-3. Store grayscale, gently contrast-adjusted PNG pages in reading order, retaining
-   source mappings and the exact preparation recipe. Originals remain unchanged.
-4. Read title/composer from the first resulting page of each document. Recognized
+3. Remove a narrow clipped neighbor only when a clear (possibly slanted) gutter,
+   notation on both sides, and ink cut off at the outside image edge agree.
+   The retained page is not warped; discarded slanted edges are filled white.
+4. Store grayscale, gently contrast-adjusted and mildly sharpened PNG pages in
+   reading order, retaining source mappings and the preparation recipe.
+   Sharpening does not resize the image or remove tiny dots. Originals remain unchanged.
+5. Read title/composer from the first resulting page of each document. Recognized
    titles replace Android's generated `Captured score YYYY-MM-DD HH:mm:ss xxxxxxxx`
    title (including the eight-character UUID suffix; legacy timestamp-only titles
    are also recognized);
@@ -216,6 +220,9 @@ text in the upper half, so dark desks do not hide the header from the detector.
 Local contrast and directional projection peaks distinguish notation from shadows.
 Decorative low-confidence symbols are excluded from metadata lines; clipped
 author text is not guessed and missing authors produce a review warning.
+Sharpening improves existing soft edges, but cannot recover detail lost to motion,
+severe blur, glare, or insufficient resolution. Explicit manual recipes keep their
+existing cleanup behavior unless `sharpen` or `trim_fragments` is requested.
 
 Manual web preparation settings always take precedence, including disabling
 preparation. PDFs keep their existing opt-in preparation behavior. Existing
@@ -226,8 +233,8 @@ creating or processing the same import twice.
 
 Detection is heuristic: ambiguous rotation/layout is left unchanged. Perspective
 correction, fine-angle deskew, arbitrary multi-row grids, and automatic removal
-of overlaps between photographs are not supported. Clipped/overlapping portions
-may remain attached to a detected sheet; always review prepared output. Missing
+of overlaps between photographs are not supported. Ambiguous, wide, or overlapping
+fragments may remain attached to a detected sheet; always review prepared output. Missing
 notes outside the photographed area are never reconstructed.
 
 ### Reprocessing existing photographs
@@ -252,7 +259,8 @@ Tablet downloads are independent snapshots: remove and download a local copy
 again to obtain newly prepared pages. Long requests may outlive client/proxy
 timeouts; refresh the server document before retrying.
 One set of metadata applies to an upload batch; import unrelated works separately.
-Preparation is currently configured during import, not on existing archive items.
+Manual geometry is configured during import; existing image documents support
+automatic reprocessing.
 Perspective correction, arbitrary-angle deskewing, and automatic stain removal
 are not implemented.
 

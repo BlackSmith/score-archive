@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-28
+
+### Fixed
+
+- Replace the sidebar's font-dependent treble clef with a fixed-size SVG so music
+  font metrics cannot clip the menu logo across web and tablet layouts.
+- Gently sharpen automatically prepared photographs without resizing or removing
+  small notation marks; leave originals and explicit manual recipes unchanged.
+- Trim narrow edge-clipped neighboring sheets along detected slanted gutters,
+  preserving retained page pixels and leaving ambiguous fragments untouched.
+
 ## [0.4.2] - 2026-12-28
 
 ### Added
