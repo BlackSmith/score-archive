@@ -113,6 +113,9 @@ public class MainActivity extends Activity {
                 if (path.startsWith("/tablet/prepared-pages/")) {
                     return store.intercept(server, "/api/prepared-pages/" + path.substring("/tablet/prepared-pages/".length()));
                 }
+                if (path.startsWith("/tablet/musicxml/")) {
+                    return store.intercept(server, "/api/musicxml/" + path.substring("/tablet/musicxml/".length()));
+                }
                 // Kept for older downloaded-reader links; new library state comes from the bridge.
                 if (path.startsWith("/api/")) return store.intercept(server, path);
                 try {
@@ -314,7 +317,7 @@ public class MainActivity extends Activity {
                     JSONObject remoteDoc = merged.get(doc.getString("id"));
                     boolean remoteAvailable = remoteDoc != null;
                     if (remoteAvailable) for (String key : new String[]{
-                        "title", "composer", "instrument", "tags", "notes", "created_at", "document_title"
+                        "title", "composer", "instrument", "tags", "notes", "created_at", "document_title", "omr_available"
                     }) if (remoteDoc.has(key)) doc.put(key, remoteDoc.get(key));
                     doc.put("local_available", true).put("remote_available", remoteAvailable);
                     merged.put(doc.getString("id"), doc);

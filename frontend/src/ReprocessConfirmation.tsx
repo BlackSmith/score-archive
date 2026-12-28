@@ -23,7 +23,7 @@ export function ReprocessConfirmation({ title, busy, error, onCancel, onConfirm 
     <h2 id="reprocess-title">Reprocess photographs?</h2>
     <div id="reprocess-description">
       <p>Rotate, crop and split the photographs of <strong>{title}</strong> again and retry metadata OCR?</p>
-      <p>This replaces prepared pages. Originals and saved manual metadata are kept.
+      <p>This replaces prepared pages and removes their MusicXML transcription, which can be regenerated afterward. Originals and saved manual metadata are kept.
         Save any unsaved edits before continuing. Downloaded copies are not refreshed automatically.</p>
       <p>Processing can take a while. Review the resulting pages for clipped or overlapping sheets.</p>
     </div>

@@ -32,7 +32,7 @@ is reused; repository URLs and dependency versions are unchanged.
 
 The container smoke test verifies the built web entry point, tablet CORS,
 imports, prepared pages, unchanged original bytes, idempotent upload retries,
-metadata editing, image reprocessing and deletion without upload resurrection.
+metadata editing, image reprocessing, optional-OMR availability/fallback and deletion without upload resurrection.
 It restarts the app and then verifies PostgreSQL metadata and
 files again. It also checks the non-root runtime user and English/Czech Tesseract
 languages.

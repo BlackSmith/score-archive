@@ -81,6 +81,30 @@
   under the archive lock; failed publication cannot leave a partial digest file.
   Existing tablet snapshots do not refresh automatically.
 - All project text is English unless explicitly requested otherwise.
+- MusicXML is an optional third level: explicit confirmed POST
+  `/api/documents/{id}/musicxml` uses all ordered prepared PNGs as one PDF book for
+  local Audiveris. No automatic OMR on upload/reprocess. Configure AUDIVERIS_PATH;
+  standard images do not bundle it. Optional Dockerfile.omr uses official 5.11.0
+  amd64 installer + pinned checksum (not part of regular multiarch CI).
+  Headless Java also needs `-Dsun.java2d.uiScale=1` to avoid GTK discovery even in
+  batch mode. Pass Language.defaultSpecification=eng+ces; install both traineddata
+  files locally via TESSDATA_PREFIX. One DATA_DIR/.omr.lock across workers, 50 pages/250 MB input, 600s
+  timeout killing the subprocess group, 20 scores/10 MB each/20 MB combined.
+  Validate partwise XML with defusedxml, bounded MXL reads without extraction,
+  no external entities/images/linked scores. XML structural validity is not OMR
+  accuracy/completeness; multiple exported movements are preserved in natural order.
+- Additive musicxml_scores rows/blobs are atomically replaced only after OMR,
+  document lock and source-page/previous-export snapshot checks. Failed retries
+  keep successful outputs; deletion cleans them; successful reprocessing removes
+  stale server exports in the same transaction. Blob reference checks include XML.
+  Native Android snapshots download/intercept/check MusicXML as musicxml-<id>;
+  old snapshots stay independent. Backend receipt responses remain immutable.
+- MusicXML reader lazily loads bundled OpenSheetMusicDisplay 3.0.0 (no CDN).
+  MusicXML is offered only for saved successful exports, with transcription warning
+  and image-version fallback. Continuous scrolling within one exported score;
+  Prev/Next chooses movements, not image pages. Download on web for external
+  editing; no built-in editor or MIDI playback/export. Existing Start playing
+  remains fullscreen reading/wake-lock, not audio.
 - `android/` is a native Java WebView client with app-private offline snapshots,
   not a bundled backend. It loads a user-configured server (default `http://127.0.0.1:5000`
   for `adb reverse tcp:5000 tcp:5000`). Application ID: `org.scorearchive.app`.

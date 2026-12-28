@@ -7,6 +7,8 @@ import { ImportForm } from "./ImportForm";
 import { Icon } from "./Icon";
 import { DeleteConfirmation } from "./DeleteConfirmation";
 import { ReprocessConfirmation } from "./ReprocessConfirmation";
+import { MusicXMLConfirmation } from "./MusicXMLConfirmation";
+import { MusicXMLView } from "./MusicXMLView";
 import { apiFetch, apiUrl, isTablet, setTabletServer, tabletAction, TabletState } from "./tablet";
 import "./style.css";
 
@@ -17,6 +19,8 @@ type Score = {
   id: string; title: string; composer: string; instrument: string;
   tags: string; notes: string; pages: number; size: number; files: Source[];
   prepared_pages: { id: string; source_file_id: string; source_page: number; side: string }[];
+  musicxml_scores?: { id: string; filename: string; position: number }[];
+  omr_available?: boolean;
   local_available?: boolean; remote_available?: boolean;
 };
 type WakeLock = { release: () => Promise<void>; addEventListener: (name: string, fn: () => void) => void };
@@ -32,7 +36,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
-  const sourceUrl = (kind: "files" | "prepared-pages", id: string) =>
+  const sourceUrl = (kind: "files" | "prepared-pages" | "musicxml", id: string) =>
     isTablet && score.local_available ? `/tablet/${kind}/${id}` : apiUrl(`/api/${kind}/${id}`);
   const [version, setVersion] = useState(score.prepared_pages?.length ? "prepared" : "original");
   const [page, setPage] = useState(0);
@@ -56,7 +60,11 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
     number: 1, url: sourceUrl("prepared-pages", sheet.id),
     sourceFile: sheet.source_file_id, sourcePage: sheet.source_page,
   }));
-  const pages = version === "prepared" ? prepared : originals;
+  const musicxml = (score.musicxml_scores || []).map(sheet => ({
+    file: { id: sheet.id, media_type: "application/vnd.recordare.musicxml+xml", filename: sheet.filename, pages: 1, size: 0 },
+    number: 1, url: sourceUrl("musicxml", sheet.id), sourceFile: "", sourcePage: 0,
+  }));
+  const pages = version === "musicxml" ? musicxml : version === "prepared" ? prepared : originals;
   const current = pages[page];
   const move = (delta: number) => setPage(p => Math.max(0, Math.min(pages.length - 1, p + delta)));
   useEffect(() => {
@@ -79,6 +87,8 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
   useEffect(() => {
     const resize = () => setSize({ width: window.innerWidth, height: window.innerHeight });
     const key = (event: KeyboardEvent) => {
+      if (event.target instanceof HTMLElement && event.target.closest("select,input,textarea,button,a")) return;
+      if (version === "musicxml" && ["ArrowDown", "ArrowUp", " "].includes(event.key)) return;
       if (["ArrowRight", "ArrowDown", " "].includes(event.key)) { event.preventDefault(); move(1); }
       if (["ArrowLeft", "ArrowUp"].includes(event.key)) { event.preventDefault(); move(-1); }
       if (event.key === "Escape") setPlaying(false);
@@ -86,7 +96,7 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", key);
     return () => { window.removeEventListener("resize", resize); window.removeEventListener("keydown", key); };
-  }, [pages.length]);
+  }, [pages.length, version]);
 
   useEffect(() => {
     let active = true;
@@ -111,6 +121,7 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
     let cancelled = false;
     let rendering: pdfjs.RenderTask | undefined;
     let task: pdfjs.PDFDocumentLoadingTask | undefined;
+    if (version === "musicxml") { setLoading(false); setError(""); return; }
     if (current.file.media_type === "application/pdf") {
       task = pdfTasks.current.get(current.file.id);
       if (!task) {
@@ -160,7 +171,7 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
     };
     void render();
     return () => { cancelled = true; rendering?.cancel(); };
-  }, [page, size, playing, current.url, current.number]);
+  }, [page, size, playing, current.url, current.number, version]);
 
   async function startPlaying() {
     setPlaying(true); setNotice("");
@@ -180,32 +191,34 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
       <button onClick={() => void close()}>← Library</button>
       <span className="viewer-title">{score.title}</span>
       {isTablet && <span className="awake" role="status">{score.local_available ? "Downloaded" : "Online only"}</span>}
-      {prepared.length > 0 && <select aria-label="Score version" value={version} onChange={event => {
-        const next = event.target.value === "prepared" ? prepared : originals;
+      {(prepared.length > 0 || musicxml.length > 0) && <select aria-label="Score version" value={version} onChange={event => {
+        const next = event.target.value === "musicxml" ? musicxml : event.target.value === "prepared" ? prepared : originals;
         let index = next.findIndex(sheet => sheet.sourceFile === current.sourceFile && sheet.sourcePage === current.sourcePage);
         if (version === "prepared") lastPreparedPage.current = page;
-        else {
+        else if (event.target.value === "prepared") {
           const previous = prepared[lastPreparedPage.current];
           if (previous?.sourceFile === current.sourceFile && previous.sourcePage === current.sourcePage) index = lastPreparedPage.current;
         }
-        setVersion(event.target.value); setPage(Math.max(0, index));
-      }}><option value="original">Original</option><option value="prepared">Prepared</option></select>}
-      <span className="page-count">{page + 1} / {pages.length}</span>
+        setVersion(event.target.value); setPage(Math.max(0, Math.min(next.length - 1, index)));
+      }}><option value="original">Original</option>{prepared.length > 0 && <option value="prepared">Prepared</option>}
+        {musicxml.length > 0 && <option value="musicxml">MusicXML</option>}</select>}
+      <span className="page-count">{page + 1} / {pages.length}{version === "musicxml" ? " scores" : ""}</span>
+      {version === "musicxml" && !isTablet && <a className="musicxml-download" href={current.url} download={current.file.filename}>Download MusicXML</a>}
       {awake && <span className="awake">Screen awake</span>}
       {!playing ? <button className="accent" onClick={() => void startPlaying()}>Start playing ↗</button>
         : <button onClick={() => { setPlaying(false); if (isTablet) tabletAction("endReading"); if (document.fullscreenElement) void document.exitFullscreen(); }}>End playing</button>}
     </header>
     {notice && <div className="viewer-notice" role="status">{notice}</div>}
-    <div className="sheet">
+    <div className={`sheet ${version === "musicxml" ? "sheet-musicxml" : ""}`}>
       {loading && <span className="loading" role="status">Loading page…</span>}
-      {error ? <div className="reader-error" role="alert">{error} <button onClick={() => void close()}>Return to library</button> <a href={sourceUrl("files", current.sourceFile)} target="_blank" rel="noreferrer">Open original</a></div>
+      {version === "musicxml" ? <MusicXMLView url={current.url} title={score.title} /> : error ? <div className="reader-error" role="alert">{error} <button onClick={() => void close()}>Return to library</button> <a href={sourceUrl("files", current.sourceFile)} target="_blank" rel="noreferrer">Open original</a></div>
         : <canvas ref={canvas} aria-label={`Page ${page + 1} of ${score.title}`} />}
-      <button className="turn previous" aria-label="Previous page" disabled={page === 0} onClick={() => move(-1)} />
-      <button className="turn next" aria-label="Next page" disabled={page === pages.length - 1} onClick={() => move(1)} />
+      {version !== "musicxml" && <><button className="turn previous" aria-label="Previous page" disabled={page === 0} onClick={() => move(-1)} />
+      <button className="turn next" aria-label="Next page" disabled={page === pages.length - 1} onClick={() => move(1)} /></>}
     </div>
     {!playing && <footer className="viewer-footer">
       <button disabled={page === 0} onClick={() => move(-1)}>← Previous</button>
-      <span>Tap the left or right side to turn pages</span>
+      <span>{version === "musicxml" ? "Scroll to read; Previous / Next select exported scores" : "Tap the left or right side to turn pages"}</span>
       <button disabled={page === pages.length - 1} onClick={() => move(1)}>Next →</button>
     </footer>}
   </div>;
@@ -236,6 +249,9 @@ function App() {
   const [pendingReprocess, setPendingReprocess] = useState<{ score: Score; server: string } | null>(null);
   const [reprocessing, setReprocessing] = useState(false);
   const [reprocessError, setReprocessError] = useState("");
+  const [pendingMusicXML, setPendingMusicXML] = useState<{ score: Score; server: string } | null>(null);
+  const [converting, setConverting] = useState(false);
+  const [conversionError, setConversionError] = useState("");
   const tabletServer = useRef("");
   const refresh = async () => {
     if (isTablet) { tabletAction("refresh"); return; }
@@ -259,6 +275,7 @@ function App() {
       if (!state.online) { setShowUpload(false); setSelected(null); setAvailability(value => value === "server" ? "all" : value); }
       setPendingDelete(current => !state.online || current?.server !== state.server ? null : current);
       setPendingReprocess(current => !state.online || current?.server !== state.server ? null : current);
+      setPendingMusicXML(current => !state.online || current?.server !== state.server ? null : current);
     };
     window.addEventListener("tablet-state", receive);
     tabletAction("refresh");
@@ -287,7 +304,7 @@ function App() {
   }
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (offline || reprocessing || deleting) return;
+    if (offline || reprocessing || deleting || converting) return;
     setSaving(true); setError("");
     const data = Object.fromEntries(new FormData(event.currentTarget));
     try {
@@ -299,7 +316,7 @@ function App() {
     finally { setSaving(false); }
   }
   async function deleteScore() {
-    if (!pendingDelete || deleting || reprocessing || offline || saving) return;
+    if (!pendingDelete || deleting || reprocessing || converting || offline || saving) return;
     const { score, server } = pendingDelete;
     if (isTablet && (tabletServer.current !== server || !score.remote_available)) return;
     setDeleting(true); setDeleteError("");
@@ -318,7 +335,7 @@ function App() {
     } finally { setDeleting(false); }
   }
   async function reprocessScore() {
-    if (!pendingReprocess || reprocessing || deleting || saving || offline) return;
+    if (!pendingReprocess || reprocessing || deleting || converting || saving || offline) return;
     const { score, server } = pendingReprocess;
     if (isTablet && (tabletServer.current !== server || !score.remote_available)) return;
     setReprocessing(true); setReprocessError("");
@@ -332,6 +349,22 @@ function App() {
     } catch (e) {
       if (!isTablet || tabletServer.current === server) setReprocessError((e as Error).message);
     } finally { setReprocessing(false); }
+  }
+  async function convertMusicXML() {
+    if (!pendingMusicXML || converting || deleting || reprocessing || saving || offline) return;
+    const { score, server } = pendingMusicXML;
+    if (isTablet && (tabletServer.current !== server || !score.remote_available)) return;
+    setConverting(true); setConversionError("");
+    try {
+      await request<Score>(`/api/documents/${encodeURIComponent(score.id)}/musicxml`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_pages: score.prepared_pages?.map(page => page.id) || [] }),
+      });
+      if (isTablet && tabletServer.current !== server) return;
+      setSelected(null); setPendingMusicXML(null); await refresh();
+    } catch (e) {
+      if (!isTablet || tabletServer.current === server) setConversionError((e as Error).message);
+    } finally { setConverting(false); }
   }
   const status = (score: Score) => isTablet && <span className={`download-status ${score.local_available ? "downloaded" : ""}`}><span aria-hidden="true">{score.local_available ? "↓" : "☁"}</span> {score.local_available ? "Downloaded" : "Online only"}</span>;
   const localActions = (score: Score) => isTablet && <div className="local-actions" aria-label={`Local storage for ${score.title}`}>
@@ -433,7 +466,7 @@ function App() {
       <ImportForm composers={composers} tags={tagSuggestions} onUpload={upload} uploading={uploading} error={error} />
     </section></div>}
     {!offline && selected && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="edit-title">
-      <header><h2 id="edit-title">Score details</h2><button disabled={saving || deleting || reprocessing} onClick={() => setSelected(null)} aria-label="Close details">×</button></header>
+      <header><h2 id="edit-title">Score details</h2><button disabled={saving || deleting || reprocessing || converting} onClick={() => setSelected(null)} aria-label="Close details">×</button></header>
       <form onSubmit={save}>
         <label>Title<input name="title" defaultValue={selected.title} required maxLength={300} /></label>
         <ComposerInput suggestions={composers} initialValue={selected.composer} />
@@ -442,13 +475,21 @@ function App() {
         <label>Notes<textarea name="notes" defaultValue={selected.notes} maxLength={10000} /></label>
         <div className="originals">{selected.files.map(file => <a key={file.id} href={apiUrl(`/api/files/${file.id}`)} target="_blank" rel="noreferrer">{file.filename} ↗</a>)}</div>
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="accent wide" disabled={saving || deleting || reprocessing}>{saving ? "Saving…" : "Save changes"}</button>
+        <button className="accent wide" disabled={saving || deleting || reprocessing || converting}>{saving ? "Saving…" : "Save changes"}</button>
       </form>
       {selected.files.length > 0 && selected.files.every(file => file.media_type !== "application/pdf") && <button className="wide server-delete"
-        type="button" disabled={saving || deleting || reprocessing} onClick={() => {
+        type="button" disabled={saving || deleting || reprocessing || converting} onClick={() => {
           setReprocessError(""); setPendingReprocess({ score: selected, server: isTablet ? tablet.server : "" });
         }}>Reprocess photographs…</button>}
-      <button className="danger wide server-delete" type="button" disabled={saving || deleting || reprocessing}
+      {(selected.prepared_pages?.length || 0) > 0 && <>
+        <button className="wide server-delete" type="button"
+          disabled={saving || deleting || reprocessing || converting || !selected.omr_available}
+          onClick={() => { setConversionError(""); setPendingMusicXML({ score: selected, server: isTablet ? tablet.server : "" }); }}>
+          Convert to MusicXML…
+        </button>
+        {!selected.omr_available && <p className="hint">MusicXML conversion requires Audiveris to be configured on the server.</p>}
+      </>}
+      <button className="danger wide server-delete" type="button" disabled={saving || deleting || reprocessing || converting}
         onClick={() => { setDeleteError(""); setPendingDelete({ score: selected, server: isTablet ? tablet.server : "" }); }}>
         Delete from server…
       </button>
@@ -457,6 +498,8 @@ function App() {
       onCancel={() => { if (!deleting) setPendingDelete(null); }} onConfirm={() => void deleteScore()} />}
     {pendingReprocess && <ReprocessConfirmation title={pendingReprocess.score.title} busy={reprocessing} error={reprocessError}
       onCancel={() => { if (!reprocessing) setPendingReprocess(null); }} onConfirm={() => void reprocessScore()} />}
+    {pendingMusicXML && <MusicXMLConfirmation title={pendingMusicXML.score.title} busy={converting} error={conversionError}
+      onCancel={() => { if (!converting) setPendingMusicXML(null); }} onConfirm={() => void convertMusicXML()} />}
   </div>;
 }
 

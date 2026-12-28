@@ -4,6 +4,15 @@
 
 ### Added
 
+- Add opt-in local Audiveris transcription of prepared scores to MusicXML, with
+  confirmed conversion, bounded processing, safe XML/MXL import, atomic export
+  replacement and concurrent document-change protection.
+- Render successful MusicXML exports as a third reader version using bundled
+  OpenSheetMusicDisplay; support multiple movements, web downloads, renderer-error
+  fallback and Android offline snapshots. Reprocessing invalidates old server exports.
+- Document optional Audiveris installation and an amd64 Docker image extension;
+  keep the standard image and image-only workflows independent of OMR.
+
 - Recheck each retained prepared page after fragment removal, correct confident
   upside-down text, apply bounded fine deskew, and rerun automatic cropping with
   rotation-fill exclusion and safety margins. Keep originals and existing explicit

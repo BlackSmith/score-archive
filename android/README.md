@@ -201,6 +201,15 @@ text produces a warning instead of a guessed name. Reprocessing does not update
 existing tablet downloads: remove and download a snapshot again for the new pages.
 The action requires a connection and the matching backend/APK version.
 
+With Audiveris configured on the backend, score details also offers **Convert to
+MusicXML…** for prepared scores. Confirm a separate transcription request; after
+success the reader offers **MusicXML** alongside Original/Prepared. Review notation
+against the images: automatic transcription can be wrong or incomplete. This is
+a reader, not an editor/MIDI player. New offline downloads include MusicXML;
+existing snapshots require removal and re-download. Native offline storage keeps
+these resources in the same atomic snapshot as originals/prepared pages.
+See [MusicXML setup and limitations](../docs/musicxml.md).
+
 Downloads belong to their exact configured server URL. Switching servers does
 not mix their libraries. Using another address for the same server creates a
 separate local library.

@@ -23,6 +23,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, rela
 from pydantic import TypeAdapter, ValidationError
 
 from backend.preparation import FileRecipe, PageRecipe, automatic_recipe, prepare_page, recognize_metadata, source_image
+from backend import musicxml
 
 DATA = Path(os.environ.get("DATA_DIR", "data")).resolve()
 DATA.mkdir(parents=True, exist_ok=True)
@@ -59,6 +60,7 @@ class Document(Base):
     work: Mapped[Work] = relationship(back_populates="documents")
     files: Mapped[list["SourceFile"]] = relationship(order_by="SourceFile.position")
     prepared_pages: Mapped[list["PreparedPage"]] = relationship(order_by="PreparedPage.position")
+    musicxml_scores: Mapped[list["MusicXMLScore"]] = relationship(order_by="MusicXMLScore.position")
 
 
 class SourceFile(Base):
@@ -90,6 +92,15 @@ class UploadReceipt(Base):
     __tablename__ = "upload_receipts"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     response: Mapped[str] = mapped_column(Text)
+
+
+class MusicXMLScore(Base):
+    __tablename__ = "musicxml_scores"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id"), index=True)
+    position: Mapped[int]
+    digest: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 def session():
@@ -137,6 +148,13 @@ def describe(doc):
              "recipe": json.loads(page.recipe)}
             for page in doc.prepared_pages
         ],
+        "musicxml_scores": [
+            {"id": score.id, "position": score.position,
+             "created_at": score.created_at.isoformat(),
+             "filename": f"score-{score.position + 1}.musicxml"}
+            for score in doc.musicxml_scores
+        ],
+        "omr_available": bool(musicxml.executable()),
     }
 
 
@@ -158,7 +176,8 @@ def remove_unreferenced_blobs(db: Session, digests: set[str]):
     """Caller holds archive_files() after committing document changes."""
     for digest in digests:
         if (db.scalar(select(SourceFile.id).where(SourceFile.digest == digest))
-                or db.scalar(select(PreparedPage.id).where(PreparedPage.digest == digest))):
+                or db.scalar(select(PreparedPage.id).where(PreparedPage.digest == digest))
+                or db.scalar(select(MusicXMLScore.id).where(MusicXMLScore.digest == digest))):
             continue
         try:
             (DATA / "files" / digest).unlink(missing_ok=True)
@@ -459,6 +478,9 @@ def reprocess_document(document_id: str, options: ReprocessOptions | None = None
         notes += ("" if not notes or notes.endswith("\n") else "\n") + "Automatic import: " + metadata["warning"]
     work.notes = notes[:10000]
     old_digests = {page.digest for page in doc.prepared_pages}
+    old_digests.update(score.digest for score in doc.musicxml_scores)
+    db.execute(delete(MusicXMLScore).where(MusicXMLScore.document_id == document_id))
+    db.expire(doc, ["musicxml_scores"])
     db.execute(delete(PreparedPage).where(PreparedPage.document_id == document_id))
     db.expire(doc, ["prepared_pages"])
     blobs = {}
@@ -478,6 +500,85 @@ def reprocess_document(document_id: str, options: ReprocessOptions | None = None
     return response
 
 
+@app.post("/api/documents/{document_id}/musicxml")
+def convert_musicxml(document_id: str, options: ReprocessOptions | None = None, db: Session = Depends(session)):
+    doc = db.get(Document, document_id)
+    if not doc:
+        raise HTTPException(404, "Document not found.")
+    snapshot = [(page.id, page.digest) for page in doc.prepared_pages]
+    previous = [score.id for score in doc.musicxml_scores]
+    if not snapshot or len(snapshot) > musicxml.MAX_OMR_PAGES:
+        raise HTTPException(422, "Prepare 1–50 pages before converting to MusicXML.")
+    if options and options.expected_pages is not None and [p[0] for p in snapshot] != [str(id) for id in options.expected_pages]:
+        raise HTTPException(409, "Prepared pages changed. Refresh before converting.")
+    if not musicxml.executable():
+        raise HTTPException(503, "MusicXML conversion requires Audiveris on the server. See the OMR setup guide.")
+    db.rollback()
+    # One expensive OMR process across all server workers; do not hold archive/DB
+    # locks during recognition. Existing MusicXML stays available until success.
+    with (DATA / ".omr.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise HTTPException(409, "Another MusicXML conversion is running. Try again later.") from exc
+        try:
+            paths = []
+            total = 0
+            for _, digest in snapshot:
+                path = DATA / "files" / digest
+                with path.open("rb") as source:
+                    content = source.read(MAX_BATCH + 1)
+                total += len(content)
+                if total > MAX_BATCH:
+                    raise HTTPException(413, "Prepared pages exceed the conversion size limit.")
+                if hashlib.sha256(content).hexdigest() != digest:
+                    raise HTTPException(422, "A prepared page failed its integrity check.")
+                paths.append(path)
+            scores = musicxml.convert(paths, DATA)
+            if not 1 <= len(scores) <= musicxml.MAX_SCORES or sum(map(len, scores)) > musicxml.MAX_XML * 2:
+                raise musicxml.ConversionError("The converter returned an unsupported output size.")
+            # Validate even custom/updated engine adapters before publication.
+            scores = [musicxml.normalize_musicxml(score) for score in scores]
+        except FileNotFoundError as exc:
+            raise HTTPException(409, "Prepared pages are no longer available. Refresh the score.") from exc
+        except (musicxml.ConversionError, OSError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        doc = db.scalar(select(Document).where(Document.id == document_id).with_for_update())
+        if not doc:
+            raise HTTPException(404, "Document was deleted while converting.")
+        db.refresh(doc, ["prepared_pages", "musicxml_scores"])
+        if (snapshot != [(page.id, page.digest) for page in doc.prepared_pages]
+                or previous != [score.id for score in doc.musicxml_scores]):
+            raise HTTPException(409, "Document changed while converting. Existing outputs were kept.")
+        old_digests = {score.digest for score in doc.musicxml_scores}
+        db.execute(delete(MusicXMLScore).where(MusicXMLScore.document_id == document_id))
+        db.expire(doc, ["musicxml_scores"])
+        blobs = {}
+        for position, content in enumerate(scores):
+            digest = hashlib.sha256(content).hexdigest()
+            blobs[digest] = content
+            db.add(MusicXMLScore(id=str(uuid.uuid4()), document_id=document_id, position=position,
+                                digest=digest, created_at=datetime.now(timezone.utc)))
+        db.flush()
+        db.expire(doc, ["musicxml_scores"])
+        response = describe(doc)
+        with archive_files():
+            write_blobs(blobs)
+            db.commit()
+            remove_unreferenced_blobs(db, old_digests)
+        return response
+
+
+@app.get("/api/musicxml/{score_id}")
+def musicxml_score(score_id: str, db: Session = Depends(session)):
+    score = db.get(MusicXMLScore, score_id)
+    if not score:
+        raise HTTPException(404, "MusicXML score not found.")
+    return FileResponse(DATA / "files" / score.digest, media_type="application/vnd.recordare.musicxml+xml",
+                        filename=f"score-{score.position + 1}.musicxml", content_disposition_type="attachment",
+                        headers={"X-Content-Type-Options": "nosniff"})
+
+
 @app.get("/api/files/{file_id}")
 def original(file_id: str, db: Session = Depends(session)):
     file = db.get(SourceFile, file_id)
@@ -495,6 +596,8 @@ def delete_document(document_id: str, db: Session = Depends(session)):
     work_id = doc.work_id
     digests = set(db.scalars(select(SourceFile.digest).where(SourceFile.document_id == document_id)))
     digests.update(db.scalars(select(PreparedPage.digest).where(PreparedPage.document_id == document_id)))
+    digests.update(db.scalars(select(MusicXMLScore.digest).where(MusicXMLScore.document_id == document_id)))
+    db.execute(delete(MusicXMLScore).where(MusicXMLScore.document_id == document_id))
     db.execute(delete(PreparedPage).where(PreparedPage.document_id == document_id))
     db.execute(delete(SourceFile).where(SourceFile.document_id == document_id))
     db.execute(delete(Document).where(Document.id == document_id))

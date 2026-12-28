@@ -271,10 +271,19 @@ automatic reprocessing.
 Perspective correction, rotations beyond the bounded fine-deskew range (apart
 from quarter-turn orientation), and automatic stain removal are not implemented.
 
+## MusicXML
+
+An optional third level transcribes prepared pages with local Audiveris.
+Use **Score details → Convert to MusicXML…**; after success choose **MusicXML**
+alongside Original/Prepared in the reader, or download the export on the web for
+editing in a notation editor. Recognition errors require review. The standard
+image does not include Audiveris; see [setup, usage and limits](docs/musicxml.md).
+Existing Android downloads must be refreshed to include new transcriptions.
+
 ## Next milestones
 
 Collections/setlists, browser offline/PWA, archive export and backup tooling,
-authentication, advanced photography enhancements, and background OMR to MusicXML/MIDI
+authentication, advanced photography enhancements, background OMR, and MIDI export/playback
 are not implemented. Offline downloads and queued camera uploads are currently
 available only in the Android app.
 

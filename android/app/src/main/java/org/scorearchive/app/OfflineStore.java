@@ -137,6 +137,15 @@ public final class OfflineStore {
                             SNAPSHOT_LIMIT - total);
                 }
             }
+            JSONArray scores = copy.optJSONArray("musicxml_scores");
+            if (scores != null) {
+                for (int i = 0; i < scores.length(); i++) {
+                    String scoreId = safeId(scores.getJSONObject(i).getString("id"));
+                    File destination = new File(snapshot, "musicxml-" + scoreId);
+                    if (destination.exists()) throw new IOException("Duplicate MusicXML score ID.");
+                    total += fetch(server, "/api/musicxml/" + scoreId, destination, SNAPSHOT_LIMIT - total);
+                }
+            }
             synchronized (this) {
                 JSONObject manifest = manifest(server);
                 JSONObject entries = manifest.getJSONObject("documents");
@@ -186,18 +195,19 @@ public final class OfflineStore {
             }
             boolean original = path != null && path.startsWith("/api/files/");
             boolean prepared = path != null && path.startsWith("/api/prepared-pages/");
-            if (!original && !prepared) {
+            boolean musicxml = path != null && path.startsWith("/api/musicxml/");
+            if (!original && !prepared && !musicxml) {
                 return notFound();
             }
             String id = safeId(path.substring(original
-                    ? "/api/files/".length() : "/api/prepared-pages/".length()));
+                    ? "/api/files/".length() : musicxml ? "/api/musicxml/".length() : "/api/prepared-pages/".length()));
             JSONObject entries = manifest(server).getJSONObject("documents");
             JSONArray names = entries.names();
             if (names != null) {
                 for (int i = 0; i < names.length(); i++) {
                     JSONObject entry = entries.getJSONObject(names.getString(i));
                     JSONObject document = entry.getJSONObject("document");
-                    JSONArray resources = document.optJSONArray(original ? "files" : "prepared_pages");
+                    JSONArray resources = document.optJSONArray(original ? "files" : musicxml ? "musicxml_scores" : "prepared_pages");
                     if (resources == null) {
                         continue;
                     }
@@ -205,12 +215,13 @@ public final class OfflineStore {
                         JSONObject resource = resources.getJSONObject(j);
                         if (id.equals(resource.getString("id"))) {
                             File snapshot = snapshotDirectory(server, entry);
-                            File file = new File(snapshot, (original ? "file-" : "page-") + id);
+                            File file = new File(snapshot, (original ? "file-" : musicxml ? "musicxml-" : "page-") + id);
                             if (!file.isFile()) {
                                 return notFound();
                             }
                             String mime = original
-                                    ? safeMime(resource.getString("media_type")) : "image/png";
+                                    ? safeMime(resource.getString("media_type")) : musicxml
+                                    ? "application/vnd.recordare.musicxml+xml" : "image/png";
                             return new WebResourceResponse(mime, null, 200, "OK",
                                     Collections.singletonMap("Cache-Control", "no-store"),
                                     new FileInputStream(file));
@@ -903,6 +914,13 @@ public final class OfflineStore {
                 if (!file.isFile() || file.length() == 0) {
                     return false;
                 }
+            }
+        }
+        JSONArray scores = document.optJSONArray("musicxml_scores");
+        if (scores != null) {
+            for (int i = 0; i < scores.length(); i++) {
+                File file = new File(directory, "musicxml-" + safeId(scores.getJSONObject(i).getString("id")));
+                if (!file.isFile() || file.length() == 0) return false;
             }
         }
         return true;

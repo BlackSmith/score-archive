@@ -1,0 +1,14 @@
+# Optional amd64 extension. Build the matching application image first; see docs/musicxml.md.
+ARG APP_IMAGE=score-archive:local
+FROM ${APP_IMAGE}
+USER root
+RUN test "$(dpkg --print-architecture)" = amd64
+RUN python -c "import hashlib, urllib.request; p='/tmp/audiveris.deb'; urllib.request.urlretrieve('https://github.com/Audiveris/audiveris/releases/download/5.11.0/Audiveris-5.11.0-ubuntu22.04-x86_64.deb', p); assert hashlib.sha256(open(p, 'rb').read()).hexdigest() == 'ae714594f40e54b1a4951fc3f914f08ae38fe5d07b7f2283b1a904fdb6e0a318'" \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends /tmp/audiveris.deb \
+    && rm -f /tmp/audiveris.deb \
+    && rm -rf /var/lib/apt/lists/*
+ENV AUDIVERIS_PATH=/opt/audiveris/bin/Audiveris \
+    TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata \
+    OMR_JAVA_OPTIONS="-Xmx2g -Djava.awt.headless=true -Dsun.java2d.uiScale=1"
+USER archive

@@ -39,6 +39,7 @@ import java.util.UUID;
 public final class OfflineStoreInstrumentation extends Instrumentation {
     private static final byte[] ORIGINAL = {37, 80, 68, 70, 0, -1, 10};
     private static final byte[] PREPARED = {-119, 80, 78, 71, 0, 10};
+    private static final byte[] MUSICXML = "<score-partwise version=\"4.0\"/>".getBytes(StandardCharsets.UTF_8);
     private static final byte[] PHOTO = {-1, -40, 0, 19, -1, -39};
     private File testRoot;
     private Context isolatedContext;
@@ -118,6 +119,7 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
                 .getString("title"), "Snapshot metadata");
         resource(store, server.origin(), "/api/files/original", "application/pdf", ORIGINAL);
         resource(store, server.origin(), "/api/prepared-pages/prepared", "image/png", PREPARED);
+        resource(store, server.origin(), "/api/musicxml/musicxml", "application/vnd.recordare.musicxml+xml", MUSICXML);
         WebResourceResponse index = store.intercept(server.origin(), "/api/documents");
         equal("application/json", index.getMimeType(), "Offline index MIME");
         equal(1, new JSONArray(new String(readAll(index.getData()),
@@ -127,6 +129,7 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
         equal(1, store.documents(server.origin()).length(), "Snapshot survives new instance");
         resource(store, server.origin(), "/api/files/original", "application/pdf", ORIGINAL);
         resource(store, server.origin(), "/api/prepared-pages/prepared", "image/png", PREPARED);
+        resource(store, server.origin(), "/api/musicxml/musicxml", "application/vnd.recordare.musicxml+xml", MUSICXML);
         final OfflineStore restored = store;
         JSONObject replacement = new JSONObject(document.toString()).put("title", "Replacement");
         server.resourceStatus = 500;
@@ -135,10 +138,14 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
         server.truncatePrepared = true;
         expectFailure(() -> restored.download(server.origin(), replacement), "Truncated prepared page");
         server.truncatePrepared = false;
+        server.truncateMusicXML = true;
+        expectFailure(() -> restored.download(server.origin(), replacement), "Truncated MusicXML score");
+        server.truncateMusicXML = false;
         equal("Fixture score", new OfflineStore(isolatedContext).documents(server.origin())
                 .getJSONObject(0).getString("title"), "Failed update preserves metadata");
         resource(store, server.origin(), "/api/files/original", "application/pdf", ORIGINAL);
         resource(store, server.origin(), "/api/prepared-pages/prepared", "image/png", PREPARED);
+        resource(store, server.origin(), "/api/musicxml/musicxml", "application/vnd.recordare.musicxml+xml", MUSICXML);
 
         equal(0, store.documents(other.origin()).length(), "Other origin has no snapshot");
         missing(store, other.origin(), "/api/files/original");
@@ -149,6 +156,7 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
         equal(0, store.documents(server.origin()).length(), "Local document removed");
         missing(store, server.origin(), "/api/files/original");
         missing(store, server.origin(), "/api/prepared-pages/prepared");
+        missing(store, server.origin(), "/api/musicxml/musicxml");
         equal(1, store.remoteDocuments(server.origin()).length(), "Remote document remains");
         equal(1, store.documents(other.origin()).length(), "Other origin remains cached");
         resource(store, other.origin(), "/api/files/original", "application/pdf", ORIGINAL);
@@ -577,7 +585,8 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
         return new JSONObject().put("id", "document").put("title", "Fixture score")
                 .put("files", new JSONArray().put(new JSONObject().put("id", "original")
                         .put("media_type", "application/pdf").put("size", ORIGINAL.length)))
-                .put("prepared_pages", new JSONArray().put(new JSONObject().put("id", "prepared")));
+                .put("prepared_pages", new JSONArray().put(new JSONObject().put("id", "prepared")))
+                .put("musicxml_scores", new JSONArray().put(new JSONObject().put("id", "musicxml")));
     }
 
     private static void resource(OfflineStore store, String server, String path,
@@ -667,6 +676,7 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
         volatile Throwable failure;
         volatile int resourceStatus = 200;
         volatile boolean truncatePrepared;
+        volatile boolean truncateMusicXML;
         volatile int uploadStatus = 201;
         volatile String uploadBody;
         volatile java.util.concurrent.CountDownLatch uploadStarted;
@@ -757,12 +767,13 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
             } else if ("GET".equals(first[0]) && "/api/documents".equals(first[1])) {
                 response = new JSONArray().put(document()).toString().getBytes(StandardCharsets.UTF_8);
             } else if ("GET".equals(first[0]) && ("/api/files/original".equals(first[1])
-                    || "/api/prepared-pages/prepared".equals(first[1]))) {
+                    || "/api/prepared-pages/prepared".equals(first[1]) || "/api/musicxml/musicxml".equals(first[1]))) {
                 boolean prepared = first[1].startsWith("/api/prepared-pages/");
+                boolean musicxml = first[1].startsWith("/api/musicxml/");
                 status = resourceStatus;
-                response = prepared ? PREPARED : ORIGINAL;
-                mime = prepared ? "image/png" : "application/pdf";
-                truncated = prepared && truncatePrepared;
+                response = prepared ? PREPARED : musicxml ? MUSICXML : ORIGINAL;
+                mime = prepared ? "image/png" : musicxml ? "application/vnd.recordare.musicxml+xml" : "application/pdf";
+                truncated = prepared && truncatePrepared || musicxml && truncateMusicXML;
             } else {
                 status = 404;
                 response = "{}".getBytes(StandardCharsets.UTF_8);
