@@ -4,8 +4,11 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.util.Log;
 import android.webkit.WebResourceResponse;
 
@@ -77,6 +80,7 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
                 draftTransfers(server, other);
                 interruptedTransfers(server);
                 cameraDraftRecovery();
+                systemCameraIntent();
                 captureDuringUpload(server);
                 progress.append("PASS draft transfer, isolated preferences, independent editable photos\n");
                 server.assertHealthy();
@@ -389,10 +393,54 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
             check(!original.exists(), "Retired original removed only after pointer commit");
             bytes(replacementBytes, readAll(new FileInputStream(replacement)), "Retake bytes never re-encoded");
             equal("https://fixed.example", preferences.getString("draftServer", ""), "Capture preserves destination");
+            for (boolean complete : new boolean[]{true, false}) {
+                File cancelled = store.cameraFile();
+                if (complete) cameraJpeg(cancelled, android.graphics.Color.RED);
+                else writeFile(cancelled, new byte[]{(byte) 0xff, (byte) 0xd8, 0});
+                preferences.edit().putString("cameraPending", cancelled.getPath())
+                    .putInt("cameraReplacement", 0).putBoolean("cameraExternal", true).commit();
+                check(recover.invoke(null, preferences) instanceof String,
+                    "Unconfirmed external output is rejected even when its JPEG is complete");
+                equal(replacement.getPath(), new JSONArray(preferences.getString("draftPages", "[]")).getString(0),
+                    "Cancelled system retake preserves the previous page");
+                bytes(replacementBytes, readAll(new FileInputStream(replacement)),
+                    "Cancelled system retake preserves original bytes");
+                check(!cancelled.exists() && !preferences.contains("cameraExternal")
+                    && !preferences.contains("cameraPending"), "Cancelled external output and marker cleaned");
+            }
+            File accepted = store.cameraFile();
+            cameraJpeg(accepted, android.graphics.Color.GREEN);
+            byte[] acceptedBytes = readAll(new FileInputStream(accepted));
+            preferences.edit().putString("cameraPending", accepted.getPath())
+                .putInt("cameraReplacement", 0).putBoolean("cameraExternal", true).commit();
+            // The activity result durably removes this marker only after RESULT_OK.
+            preferences.edit().remove("cameraExternal").commit();
+            equal(null, recover.invoke(null, preferences), "Confirmed external retake uses normal JPEG validation");
+            equal(accepted.getPath(), new JSONArray(preferences.getString("draftPages", "[]")).getString(0),
+                "Confirmed system retake replaces exactly the selected page");
+            bytes(acceptedBytes, readAll(new FileInputStream(accepted)), "System camera bytes never re-encoded");
+            check(!replacement.exists(), "Confirmed replacement retires the previous page after commit");
             preferences.edit().clear().commit();
-            replacement.delete();
+            accepted.delete();
             progress.append("PASS continuous-camera draft recovery and non-destructive retakes\n");
+            progress.append("PASS confirmed system-camera output and cancelled/interrupted retake recovery\n");
         } finally { directory.set(null, previous); }
+    }
+
+    private void systemCameraIntent() {
+        Uri output = Uri.parse("content://org.scorearchive.app.captures/" + UUID.randomUUID() + ".jpg");
+        CaptureActivity.SystemCameraContract contract = new CaptureActivity.SystemCameraContract();
+        Intent intent = contract.createIntent(getTargetContext(), output);
+        equal(MediaStore.ACTION_IMAGE_CAPTURE, intent.getAction(), "Use the installed camera capture action");
+        equal(output, intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT), "Request full-resolution private output");
+        equal(output, intent.getClipData().getItemAt(0).getUri(), "Grant only the requested output URI");
+        int grants = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        equal(grants, intent.getFlags() & grants, "Grant camera read/write access to the output");
+        check(!contract.parseResult(Activity.RESULT_CANCELED, new Intent()),
+            "Cancelled camera results never accept the output");
+        check(contract.parseResult(Activity.RESULT_OK, null),
+            "Successful capture does not require thumbnail result data");
+        progress.append("PASS system-camera full-resolution intent, URI grants and result contract\n");
     }
 
     private static void cameraJpeg(File file, int color) throws IOException {

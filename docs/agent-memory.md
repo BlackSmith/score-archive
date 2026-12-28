@@ -69,6 +69,14 @@
   active uploads reject edit/delete while other drafts remain usable.
 - Photo previews use a bounded custom Dialog with a weighted image and a compact
   action row, not fixed-height AlertDialog panels that can leave a large blank area.
+- CaptureActivity's optional System camera action uses a TakePicture contract
+  with EXTRA_OUTPUT, ClipData and read/write grants for one CaptureProvider URI.
+  CameraX unbinds before launch and resumes afterward. Both cameras share the draft
+  and queue. `cameraExternal` marks unconfirmed output; saved activity state waits
+  for its result without reading/deleting a still-writing JPEG. Only RESULT_OK
+  durably clears the marker for normal recovery. Cancelled/orphaned external output
+  is discarded without replacing the old page; URI grants are revoked on return
+  or orphan recovery. Declaring CAMERA still requires its runtime permission.
 - Android builds use JDK 17, Gradle wrapper 8.11.1, AGP 8.9.3, SDK 35, min SDK 26.
   Native Reading mode keeps the foreground screen awake independently of web
   wake-lock support; Back restores the system bars.

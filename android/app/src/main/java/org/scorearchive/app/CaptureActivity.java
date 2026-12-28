@@ -2,6 +2,9 @@ package org.scorearchive.app;
 
 import android.Manifest;
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -10,6 +13,7 @@ import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.Surface;
@@ -62,7 +66,7 @@ public final class CaptureActivity extends ComponentActivity {
     public static final String EXTRA_SERVER = "server";
     private static final long DRAFT_LIMIT = 250L * 1024 * 1024;
     private static final long FILE_LIMIT = 100L * 1024 * 1024;
-    // Outlives activity recreation: CameraX callbacks must finish their durable save.
+    // Outlives activity recreation: capture callbacks must finish their durable save.
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static CompletableFuture<Void> activeCapture;
     private static volatile File captureDirectory;
@@ -76,6 +80,7 @@ public final class CaptureActivity extends ComponentActivity {
     private HorizontalScrollView strip;
     private TextView status;
     private Button shutter;
+    private Button systemCamera;
     private Button next;
     private Button finish;
     private Button cancelRetake;
@@ -86,6 +91,8 @@ public final class CaptureActivity extends ComponentActivity {
     private boolean storageBlocked;
     private boolean destroyed;
     private boolean leaveAfterSave;
+    private boolean systemCameraActive;
+    private boolean systemCameraRequested;
     private int replacement = -1;
     private int thumbnailGeneration;
     private Dialog photoDialog;
@@ -94,15 +101,33 @@ public final class CaptureActivity extends ComponentActivity {
 
     private final ActivityResultLauncher<String> permission =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
-                if (granted) startCamera();
+                if (granted) {
+                    if (systemCameraRequested && !busy && !storageBlocked) captureWithSystemCamera();
+                    else startCamera();
+                }
                 else {
+                    systemCameraRequested = false;
                     status.setText("Camera permission is needed to photograph pages.");
                     permissionButton.setVisibility(View.VISIBLE);
                 }
             });
 
+    static final class SystemCameraContract extends ActivityResultContracts.TakePicture {
+        @Override public Intent createIntent(Context context, Uri uri) {
+            Intent intent = super.createIntent(context, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            intent.setClipData(ClipData.newRawUri("Camera output", uri));
+            return intent;
+        }
+    }
+
+    private final ActivityResultLauncher<Uri> systemCapture =
+            registerForActivityResult(new SystemCameraContract(), this::finishSystemCapture);
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        systemCameraActive = state != null && state.getBoolean("systemCameraActive");
+        systemCameraRequested = state != null && state.getBoolean("systemCameraRequested");
         preferences = getSharedPreferences("MainActivity", MODE_PRIVATE);
         captureDirectory = new File(getFilesDir(), "captures");
         store = OfflineStore.shared(this);
@@ -121,9 +146,12 @@ public final class CaptureActivity extends ComponentActivity {
                 }
             }
         });
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            startCamera();
-        } else permission.launch(Manifest.permission.CAMERA);
+        if (!systemCameraActive) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                startCamera();
+            } else if (state == null) permission.launch(Manifest.permission.CAMERA);
+            else permissionButton.setVisibility(View.VISIBLE);
+        }
 
         // A recreated activity must not mistake a still-writing JPEG for a finished one.
         CompletableFuture<Void> previous;
@@ -156,9 +184,11 @@ public final class CaptureActivity extends ComponentActivity {
         controls.setGravity(Gravity.CENTER);
         next = button("Next score", android.R.drawable.ic_media_next, () -> queue(false));
         shutter = button("Capture page", android.R.drawable.ic_menu_camera, this::capture);
+        systemCamera = button("System camera", android.R.drawable.ic_menu_camera, this::captureWithSystemCamera);
         finish = button("Finish", android.R.drawable.ic_menu_save, () -> queue(true));
         controls.addView(next, new LinearLayout.LayoutParams(0, dp(64), 1));
         controls.addView(shutter, new LinearLayout.LayoutParams(0, dp(64), 1));
+        controls.addView(systemCamera, new LinearLayout.LayoutParams(0, dp(64), 1));
         controls.addView(finish, new LinearLayout.LayoutParams(0, dp(64), 1));
         root.addView(controls);
         cancelRetake = button("Cancel retake", android.R.drawable.ic_menu_close_clear_cancel, () -> {
@@ -196,12 +226,14 @@ public final class CaptureActivity extends ComponentActivity {
     }
 
     private void startCamera() {
+        if (destroyed || systemCameraActive) return;
         permissionButton.setVisibility(View.GONE);
         ListenableFuture<ProcessCameraProvider> future = ProcessCameraProvider.getInstance(this);
         future.addListener(() -> {
-            if (destroyed) return;
+            if (destroyed || systemCameraActive) return;
             try {
                 provider = future.get();
+                provider.unbindAll();
                 Preview live = new Preview.Builder().build();
                 live.setSurfaceProvider(preview.getSurfaceProvider());
                 camera = new ImageCapture.Builder()
@@ -219,21 +251,38 @@ public final class CaptureActivity extends ComponentActivity {
     private void loadDraft() {
         busy = true;
         updateControls();
+        final boolean awaitSystemCamera = systemCameraActive;
         IO.execute(() -> {
             try {
                 synchronized (store.queueLock) {
                     store.recoverTransfers();
                     ensureDraft();
-                    String rejected = recoverCapture(preferences);
+                    boolean waiting = awaitSystemCamera && preferences.getBoolean("cameraExternal", false);
+                    if (!waiting && preferences.getBoolean("cameraExternal", false)) {
+                        revokeSystemOutput(ownedCapture(preferences.getString("cameraPending", "")));
+                    }
+                    String rejected = waiting ? null : recoverCapture(preferences);
                     Draft draft = readDraft(preferences);
                     runOnUiThread(() -> {
                         if (destroyed) return;
                         applyDraft(draft);
+                        if (waiting) {
+                            status.setText("Waiting for the system camera…");
+                            return; // Only the activity result may accept an external output.
+                        }
+                        systemCameraActive = false;
                         busy = false;
                         storageBlocked = false;
                         updateControls();
                         if (rejected != null) message(rejected);
                         if (leaveAfterSave) finish();
+                        else if (systemCameraRequested
+                                && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            captureWithSystemCamera();
+                        } else if (camera == null
+                                && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            startCamera();
+                        }
                     });
                 }
             } catch (Exception error) {
@@ -347,6 +396,101 @@ public final class CaptureActivity extends ComponentActivity {
         });
     }
 
+    private static Uri systemOutput(File output) {
+        return new Uri.Builder().scheme("content").authority("org.scorearchive.app.captures")
+                .appendPath(output.getName()).build();
+    }
+
+    private void revokeSystemOutput(File output) {
+        revokeUriPermission(systemOutput(output),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+    }
+
+    private void captureWithSystemCamera() {
+        if (busy || storageBlocked || systemCameraActive) return;
+        if (replacement < 0 && pages.size() >= 100) {
+            message("Maximum 100 pages per score. Tap Next score to continue.");
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            systemCameraRequested = true;
+            permission.launch(Manifest.permission.CAMERA);
+            return;
+        }
+        systemCameraRequested = false;
+        busy = true;
+        status.setText("Opening system camera…");
+        updateControls();
+        final int replace = replacement;
+        final CompletableFuture<Void> operation = new CompletableFuture<>();
+        synchronized (CaptureActivity.class) { activeCapture = operation; }
+        IO.execute(() -> {
+            try {
+                File output;
+                synchronized (store.queueLock) {
+                    if (preferences.contains("cameraPending") || store.hasPendingTransfer()) {
+                        throw new IOException("A previous photo operation needs recovery.");
+                    }
+                    output = store.cameraFile();
+                    commit(preferences.edit().putString("cameraPending", output.getAbsolutePath())
+                            .putInt("cameraReplacement", replace).putBoolean("cameraExternal", true));
+                }
+                runOnUiThread(() -> {
+                    try {
+                        if (destroyed || !getLifecycle().getCurrentState()
+                                .isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                            completeCapture(preferences, store, output, operation,
+                                    new IOException("Camera stopped before capture."));
+                            return;
+                        }
+                        // Release CameraX's camera before another application acquires it.
+                        systemCameraActive = true;
+                        camera = null;
+                        if (provider != null) provider.unbindAll();
+                        systemCapture.launch(systemOutput(output));
+                        endCapture(operation); // Do not wait for an external activity during recreation.
+                    } catch (Exception error) {
+                        systemCameraActive = false;
+                        revokeSystemOutput(output);
+                        completeCapture(preferences, store, output, operation,
+                                new IOException("The system camera could not be opened.", error));
+                    }
+                });
+            } catch (Exception error) {
+                endCapture(operation);
+                failStorage(error);
+            }
+        });
+    }
+
+    private void finishSystemCapture(boolean accepted) {
+        systemCameraActive = false;
+        busy = true;
+        status.setText("Saving system camera result…");
+        updateControls();
+        final CompletableFuture<Void> operation = new CompletableFuture<>();
+        synchronized (CaptureActivity.class) { activeCapture = operation; }
+        IO.execute(() -> {
+            try {
+                File output;
+                synchronized (store.queueLock) {
+                    if (!preferences.getBoolean("cameraExternal", false)) {
+                        throw new IOException("The system camera result has no pending output.");
+                    }
+                    output = ownedCapture(preferences.getString("cameraPending", ""));
+                    revokeSystemOutput(output);
+                    // A valid external JPEG is not accepted unless the camera returned success.
+                    if (accepted) commit(preferences.edit().remove("cameraExternal"));
+                }
+                completeCapture(preferences, store, output, operation,
+                        accepted ? null : new IOException("System camera capture was cancelled."));
+            } catch (Exception error) {
+                endCapture(operation);
+                failStorage(error);
+            }
+        });
+    }
+
     private void completeCapture(SharedPreferences prefs, OfflineStore storage,
                                  File output, CompletableFuture<Void> operation, Exception failure) {
         // Some callers run on main; all disk work, including fsync, stays on IO.
@@ -355,10 +499,11 @@ public final class CaptureActivity extends ComponentActivity {
                 synchronized (storage.queueLock) {
                     String rejected = null;
                     if (failure != null) {
-                        commit(prefs.edit().remove("cameraPending").remove("cameraReplacement"));
+                        commit(prefs.edit().remove("cameraPending").remove("cameraReplacement")
+                                .remove("cameraExternal"));
                         output.delete();
                     } else {
-                        // CameraX has closed its output. Flush the original bytes before the pointer.
+                        // The camera has closed its output. Flush original bytes before the pointer.
                         try (RandomAccessFile file = new RandomAccessFile(output, "rw")) {
                             file.getFD().sync();
                         }
@@ -372,10 +517,15 @@ public final class CaptureActivity extends ComponentActivity {
                         replacement = -1;
                         busy = false;
                         updateControls();
-                        if (failure != null) message("Photo not captured. The previous page is unchanged.");
+                        if (failure != null) message("Photo not captured. The previous page is unchanged. "
+                                + failure.getMessage());
                         else if (rejectionMessage != null) message(rejectionMessage);
                         else strip.post(() -> strip.fullScroll(View.FOCUS_RIGHT));
                         if (leaveAfterSave) finish();
+                        else if (camera == null
+                                && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            startCamera();
+                        }
                     });
                 }
             } catch (Exception error) {
@@ -393,11 +543,16 @@ public final class CaptureActivity extends ComponentActivity {
         operation.complete(null);
     }
 
-    /** Also recovers a completed CameraX output after process death. */
+    /** CameraX output can be recovered; external output requires an explicit success result. */
     private static String recoverCapture(SharedPreferences prefs) throws Exception {
         String path = prefs.getString("cameraPending", "");
         if (path.isEmpty()) return null;
         File photo = ownedCapture(path);
+        if (prefs.getBoolean("cameraExternal", false)) {
+            commit(prefs.edit().remove("cameraPending").remove("cameraReplacement").remove("cameraExternal"));
+            photo.delete();
+            return "An interrupted system camera capture was not added. Previously saved pages are unchanged.";
+        }
         JSONArray paths = new JSONArray(prefs.getString("draftPages", "[]"));
         int replace = prefs.getInt("cameraReplacement", -1);
         if (!completeJpeg(photo)) {
@@ -688,6 +843,9 @@ public final class CaptureActivity extends ComponentActivity {
     private void updateControls() {
         boolean enabled = !busy && !storageBlocked;
         shutter.setEnabled(enabled && camera != null && (pages.size() < 100 || replacement >= 0));
+        systemCamera.setEnabled(enabled && (pages.size() < 100 || replacement >= 0));
+        systemCamera.setContentDescription(replacement >= 0
+                ? "Retake page " + (replacement + 1) + " with system camera" : "Capture page with system camera");
         next.setEnabled(enabled && !pages.isEmpty() && replacement < 0);
         finish.setEnabled(enabled && replacement < 0);
         cancelRetake.setVisibility(replacement >= 0 ? View.VISIBLE : View.GONE);
@@ -724,6 +882,12 @@ public final class CaptureActivity extends ComponentActivity {
     @Override protected void onResume() {
         super.onResume();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("systemCameraActive", systemCameraActive);
+        state.putBoolean("systemCameraRequested", systemCameraRequested);
+        super.onSaveInstanceState(state);
     }
 
     @Override protected void onPause() {

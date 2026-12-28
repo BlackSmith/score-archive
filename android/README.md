@@ -111,6 +111,19 @@ separate local library.
   required before taking pictures.
 - Each shutter press adds another full-resolution page without a confirmation
   dialog. A horizontal thumbnail strip stays below the live preview.
+- **System camera** optionally opens an installed camera application instead.
+  CameraX releases the camera first; after confirming a photo, you return to the
+  same score and thumbnail strip. Tap **System camera** again for another page.
+  The existing **Capture page** button remains available for continuous capture.
+  The system camera can also complete a selected **Retake**; cancelling preserves
+  the previous page. Modes and image processing depend on the installed camera.
+- System-camera output is a full-resolution JPEG in app-private storage, shared
+  through a single temporary content-URI grant, not a thumbnail from result data.
+  The grant is revoked after return. Output is accepted only after a successful
+  camera result and complete-JPEG validation; an interrupted external capture
+  without a restored activity result does not replace saved pages. Camera
+  permission is still required because the app also declares and uses CameraX.
+  No broad storage permission is requested. Camera apps may keep their own copies.
 - Tap a thumbnail to preview, remove or retake that page; cancelling a retake
   preserves the previous image. Original image bytes are not transformed.
 - Pages belong to one score until **Next score** queues them and starts a new
@@ -146,4 +159,7 @@ adb shell am instrument -w -r org.scorearchive.app.test/org.scorearchive.app.Off
 ```
 
 The instrumentation uses an isolated private directory and a local HTTP fixture,
-never the real archive.
+never the real archive. It also checks the system-camera intent/URI grants and
+confirmed versus cancelled/interrupted capture recovery. Actual camera-app
+launch, device rotation while the camera is open, and full-resolution capture
+should additionally be verified on each target device.

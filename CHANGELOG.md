@@ -13,6 +13,9 @@
 
 ### Added
 
+- Add an optional Android system-camera action alongside continuous CameraX
+  capture, using private full-resolution output, temporary URI grants, shared
+  draft/upload handling, and safe cancelled/interrupted retakes.
 - Automatically prepare camera/image uploads on the server: EXIF-aware orientation,
   header-based quarter-turn detection, conservative crops and two-page spread
   splitting, lossless prepared pages, and title/composer OCR with failure warnings.
