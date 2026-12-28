@@ -14,6 +14,18 @@
   `/api/ocr` is stateless and reads only the first prepared page's header. Tesseract
   uses local `eng+ces` language data, included in Docker. Manually edited metadata
   fields must never be overwritten by later OCR responses.
+- Image uploads without explicit `preparation` run automatic server preparation
+  before their receipt is committed: EXIF, confident OSD/header-readability rotation,
+  conservative paper/content crop, gutter/staff-based spread split, gentle grayscale,
+  then metadata OCR on the first logical page of each document. Existing Android
+  queue titles match `Captured score YYYY-MM-DD HH:mm:ss`; only grouped UUID camera
+  imports may replace that placeholder. Other explicit metadata is preserved.
+  Manual web recipes (even disabled ones) and PDF opt-in behavior take precedence.
+  OCR warnings are stored in work notes; originals stay immutable. Large synchronous
+  imports may exceed client timeouts; UUID retries recover the committed receipt.
+  Server imports wait for OCR slots; interactive `/api/ocr` previews remain nonblocking.
+  No perspective correction, fine deskew, arbitrary page grids, or existing-record
+  reprocessing is implemented.
 - All project text is English unless explicitly requested otherwise.
 - `android/` is a native Java WebView client with app-private offline snapshots,
   not a bundled backend. It loads a user-configured server (default `http://127.0.0.1:5000`
@@ -64,6 +76,7 @@
 
 ## Environment
 
+- User-provided deployed test server URL: `https://score.home.blackserver.cz/`.
 - `.github/workflows/ci.yml` gates publication on backend/frontend, Android custom
   instrumentation, workflow validation and a Docker/PostgreSQL smoke test. GHCR
   publishing runs automatically after successful pushes to master/version tags,

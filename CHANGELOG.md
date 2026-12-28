@@ -11,6 +11,10 @@
 
 ### Added
 
+- Automatically prepare camera/image uploads on the server: EXIF-aware orientation,
+  header-based quarter-turn detection, conservative crops and two-page spread
+  splitting, lossless prepared pages, and title/composer OCR with failure warnings.
+  Preserve manual web settings, original files, and idempotent camera retries.
 - Deploy the application from a configurable GHCR image in Docker Compose instead
   of building locally; document pulling, version pinning and updates.
 - Automatically publish tested amd64/arm64 application images to GHCR on pushes

@@ -96,7 +96,7 @@ implemented yet.
 Python 3.13, Node.js 22+, and Tesseract with English and Czech language data:
 
 ```sh
-sudo apt-get install tesseract-ocr tesseract-ocr-eng tesseract-ocr-ces
+sudo apt-get install tesseract-ocr tesseract-ocr-eng tesseract-ocr-ces tesseract-ocr-osd
 python -m venv .venv
 .venv/bin/pip install -r backend/requirements.txt
 cd frontend
@@ -178,6 +178,33 @@ storage and include both the file volume and database in backups.
 All OCR runs locally using Tesseract; no document is sent to an external service.
 If Tesseract is unavailable, times out, or cannot identify a header, manual entry
 remains available. Metadata extraction is heuristic, not guaranteed recognition.
+
+### Automatic camera imports
+
+Image uploads without explicit `preparation` settings (including the existing
+Android camera queue) are processed on the server before the upload completes:
+
+1. Apply EXIF orientation once, then detect quarter-turn rotation with Tesseract
+   orientation detection, header readability, and a conservative staff-direction fallback.
+2. Detect paper/content bounds with a safety margin. Split a landscape spread
+   only when a central whitespace gutter and notation on both sides are detected.
+3. Store grayscale, gently contrast-adjusted PNG pages in reading order, retaining
+   source mappings and the exact preparation recipe. Originals remain unchanged.
+4. Read title/composer from the first resulting page of each document. Recognized
+   titles replace Android's generated `Captured score YYYY-MM-DD HH:mm:ss` title;
+   explicitly supplied metadata is otherwise preserved. OCR failures keep the
+   fallback title and add a warning to the document's notes.
+
+Manual web preparation settings always take precedence, including disabling
+preparation. PDFs keep their existing opt-in preparation behavior. Existing
+archive entries are not automatically reprocessed. Processing is synchronous;
+large camera batches can take longer than a proxy/client timeout. Android's
+upload UUID receipts allow retries to recover the completed response without
+creating or processing the same import twice.
+
+Detection is heuristic: ambiguous rotation/layout is left unchanged. Perspective
+correction, fine-angle deskew, and arbitrary grids of more than two pages per
+photograph are not supported.
 One set of metadata applies to an upload batch; import unrelated works separately.
 Preparation is currently configured during import, not on existing archive items.
 Perspective correction, arbitrary-angle deskewing, and automatic stain removal

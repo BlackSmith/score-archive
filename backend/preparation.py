@@ -9,7 +9,7 @@ import subprocess
 import threading
 
 import pymupdf
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
 MAX_PIXELS = 40_000_000
@@ -85,6 +85,151 @@ def prepare_page(image: Image.Image, recipe: PageRecipe):
         yield side, output.getvalue()
 
 
+def _profiles(mask: Image.Image):
+    """Pixel occupancy per column/row, computed at preview resolution only."""
+    columns = list(mask.resize((mask.width, 1), Image.Resampling.BOX).tobytes())
+    rows = list(mask.resize((1, mask.height), Image.Resampling.BOX).tobytes())
+    return columns, rows
+
+
+def _paper_crop(image: Image.Image):
+    gray = ImageOps.grayscale(image)
+    light = gray.point(lambda value: 255 if value >= 190 else 0)
+    columns, rows = _profiles(light)
+    xs = [i for i, value in enumerate(columns) if value >= 90]
+    ys = [i for i, value in enumerate(rows) if value >= 90]
+    if not xs or not ys:
+        return (0, 0, image.width, image.height)
+    box = (xs[0], ys[0], xs[-1] + 1, ys[-1] + 1)
+    # Do not mistake a small highlight on a dark/uneven photograph for a page.
+    if ((box[2] - box[0]) < image.width * .5
+            or (box[3] - box[1]) < image.height * .5):
+        return (0, 0, image.width, image.height)
+    paper = light.crop(box)
+    if sum(paper.histogram()[1:]) / (paper.width * paper.height) < .7:
+        return (0, 0, image.width, image.height)
+    ink = gray.crop(box).point(lambda value: 255 if value < 170 else 0)
+    content = ink.getbbox()
+    if content is None:
+        return (0, 0, image.width, image.height)
+    margin = max(3, round(min(image.size) * .02))
+    return (
+        max(0, box[0] + content[0] - margin),
+        max(0, box[1] + content[1] - margin),
+        min(image.width, box[0] + content[2] + margin),
+        min(image.height, box[1] + content[3] + margin),
+    )
+
+
+def _staff_strength(image: Image.Image):
+    ink = ImageOps.grayscale(image).point(lambda value: 255 if value < 170 else 0)
+    # Tolerate slight skew/antialiasing for detection only, never alter output marks.
+    ink = ink.filter(ImageFilter.MaxFilter(3))
+    columns, rows = _profiles(ink)
+    # Several long, thin dark bands are stronger evidence than page aspect ratio.
+    horizontal = sum(value >= 85 for value in rows) / len(rows)
+    vertical = sum(value >= 85 for value in columns) / len(columns)
+    return horizontal, vertical
+
+
+def _header_rotation(image: Image.Image, executable: str):
+    """OSD often mistakes notation for script; compare readable header text instead."""
+    scores = {}
+    for rotation in (0, 90, 180, 270):
+        rotated = image.rotate(-rotation, expand=True)
+        header = ImageOps.autocontrast(ImageOps.grayscale(
+            rotated.crop((0, 0, rotated.width, max(1, round(rotated.height * .2))))
+        ))
+        buffer = io.BytesIO()
+        header.save(buffer, "PNG")
+        result = subprocess.run(
+            [executable, "stdin", "stdout", "-l", "eng+ces", "--psm", "11", "tsv"],
+            input=buffer.getvalue(), capture_output=True, timeout=2,
+            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+        )
+        if result.returncode:
+            return None
+        score = 0
+        for word in csv.DictReader(io.StringIO(
+                result.stdout.decode("utf-8", errors="replace")), delimiter="\t"):
+            if word.get("level") != "5":
+                continue
+            letters = sum(char.isalpha() for char in word.get("text", ""))
+            confidence = float(word["conf"])
+            if letters >= 3 and confidence >= 75:
+                score += letters * confidence / 100
+        scores[rotation] = score
+    ranked = sorted(scores, key=scores.get, reverse=True)
+    if scores[ranked[0]] >= 12 and scores[ranked[0]] > scores[ranked[1]] * 1.8:
+        return ranked[0]
+    return None
+
+
+def orientation_rotation(image: Image.Image):
+    """Use confident OSD/header text, then staff direction, never aspect alone."""
+    executable = shutil.which("tesseract")
+    if executable and OCR_SLOTS.acquire():
+        try:
+            buffer = io.BytesIO()
+            image.save(buffer, "PNG")
+            result = subprocess.run(
+                [executable, "stdin", "stdout", "-l", "osd", "--psm", "0"],
+                input=buffer.getvalue(), capture_output=True, timeout=5,
+                env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+            )
+            text = result.stdout.decode("utf-8", errors="replace")
+            rotation = re.search(r"Rotate:\s*(0|90|180|270)\b", text)
+            confidence = re.search(r"Orientation confidence:\s*([\d.]+)", text)
+            if result.returncode == 0 and rotation and confidence and float(confidence[1]) >= 8:
+                return int(rotation[1])
+            rotation = _header_rotation(image, executable)
+            if rotation is not None:
+                return rotation
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        finally:
+            OCR_SLOTS.release()
+    paper = image.crop(_paper_crop(image))
+    horizontal, vertical = _staff_strength(paper)
+    return 90 if vertical >= .015 and vertical > horizontal * 3 else 0
+
+
+def automatic_recipe(image: Image.Image, page: int = 0):
+    """Conservative, reproducible photo preparation; originals are never changed."""
+    preview = image.copy()
+    preview.thumbnail((1200, 1200))
+    rotation = orientation_rotation(preview)
+    preview = preview.rotate(-rotation, expand=True)
+    left, top, right, bottom = _paper_crop(preview)
+    crop = (left / preview.width, top / preview.height,
+            right / preview.width, bottom / preview.height)
+    cropped = preview.crop((left, top, right, bottom))
+    split = None
+    if cropped.width > cropped.height * 1.15:
+        ink = ImageOps.grayscale(cropped).point(lambda value: 255 if value < 170 else 0)
+        columns, _ = _profiles(ink)
+        # A spread needs an actual gutter and horizontal notation on both pages.
+        start, stop = round(cropped.width * .35), round(cropped.width * .65)
+        gaps = []
+        run = start
+        for x in range(start, stop + 1):
+            if x < stop and columns[x] <= 3:
+                continue
+            if x - run >= max(4, cropped.width * .02):
+                gaps.append((run, x))
+            run = x + 1
+        if gaps:
+            gap = min(gaps, key=lambda span: abs(sum(span) / 2 - cropped.width / 2))
+            cut = round(sum(gap) / 2)
+            halves = [cropped.crop((0, 0, cut, cropped.height)),
+                      cropped.crop((cut, 0, cropped.width, cropped.height))]
+            strengths = [_staff_strength(half) for half in halves]
+            if all(horizontal >= .015 and horizontal > vertical * 3
+                   for horizontal, vertical in strengths):
+                split = cut / cropped.width
+    return PageRecipe(page=page, rotation=rotation, crop=crop, split=split, clean=True)
+
+
 def metadata_from_lines(lines: list[dict], width: int, height: int):
     """Conservative layout heuristics, not a claim of semantic certainty."""
     candidates = []
@@ -128,7 +273,7 @@ def metadata_from_lines(lines: list[dict], width: int, height: int):
     return {"title": title["text"][:300], "composer": author["text"][:300] if author else ""}
 
 
-def recognize_metadata(content: bytes):
+def recognize_metadata(content: bytes, *, wait: bool = False):
     executable = shutil.which("tesseract")
     if not executable:
         return {"title": "", "composer": "", "warning": "OCR is unavailable. Install Tesseract or enter metadata manually."}
@@ -138,7 +283,7 @@ def recognize_metadata(content: bytes):
     header = ImageOps.autocontrast(ImageOps.grayscale(image.crop((0, 0, image.width, max(1, round(image.height * .32))))))
     buffer = io.BytesIO()
     header.save(buffer, "PNG")
-    if not OCR_SLOTS.acquire(blocking=False):
+    if not OCR_SLOTS.acquire(blocking=wait):
         return {"title": "", "composer": "", "warning": "OCR is busy. Try again or enter metadata manually."}
     try:
         result = subprocess.run(

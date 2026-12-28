@@ -275,3 +275,158 @@ def test_concurrent_upload_retries_create_one_document(client, monkeypatch):
     assert [result.status_code for result in results] == [201, 201]
     assert results[0].json() == results[1].json()
     assert len(client.get("/api/documents").json()) == 1
+
+
+def test_camera_import_prepares_then_reads_first_logical_page_and_replays(client, monkeypatch):
+    import backend.app
+    from backend.preparation import PageRecipe
+
+    calls = []
+
+    def detect(image, page):
+        calls.append(("prepare", image.size, page))
+        return PageRecipe(page=page, rotation=90, crop=(.1, 0, 1, 1), split=.5)
+
+    def recognize(content, *, wait):
+        assert wait is True
+        with Image.open(io.BytesIO(content)) as page:
+            calls.append(("ocr", page.size))
+        return {"title": "Detected title", "composer": "Detected composer", "warning": ""}
+
+    monkeypatch.setattr(backend.app, "automatic_recipe", detect)
+    monkeypatch.setattr(backend.app, "recognize_metadata", recognize)
+    original = image("yellow")
+    files = [("files", ("photo-1.jpg", original)),
+             ("files", ("photo-2.jpg", image("blue")))]
+    data = {"group": "true", "title": "Captured score 2026-12-28 12:34:56",
+            "client_upload_id": str(uuid.uuid4())}
+    result = client.post("/api/documents", files=files, data=data)
+    assert result.status_code == 201
+    doc = result.json()[0]
+    assert doc["title"] == doc["document_title"] == "Detected title"
+    assert doc["composer"] == "Detected composer"
+    assert doc["notes"] == ""
+    assert [page["side"] for page in doc["prepared_pages"]] == ["left", "right", "left", "right"]
+    assert [page["source_file_id"] for page in doc["prepared_pages"]] == [
+        doc["files"][0]["id"], doc["files"][0]["id"],
+        doc["files"][1]["id"], doc["files"][1]["id"],
+    ]
+    assert calls == [("prepare", (50, 80), 0), ("prepare", (50, 80), 0), ("ocr", (36, 50))]
+    assert client.get(f"/api/files/{doc['files'][0]['id']}").content == original
+    persisted = client.get("/api/documents").json()[0]
+    for field in ("title", "composer", "prepared_pages"):
+        assert persisted[field] == doc[field]
+    assert client.post("/api/documents", files=files, data=data).json() == result.json()
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("metadata", [
+    {"title": "Read title", "composer": "Read composer", "warning": ""},
+    {"title": "", "composer": "", "warning": "OCR is unavailable."},
+])
+def test_automatic_import_fills_missing_metadata_or_keeps_fallback(client, monkeypatch, metadata):
+    import backend.app
+    monkeypatch.setattr(backend.app, "recognize_metadata", lambda _, **kwargs: metadata)
+    response = client.post("/api/documents", files={"files": ("scan.jpg", image("white"))})
+    assert response.status_code == 201
+    doc = response.json()[0]
+    assert doc["title"] == (metadata["title"] or "scan")
+    assert doc["composer"] == metadata["composer"]
+    assert bool(doc["notes"]) == bool(metadata["warning"])
+    assert len(doc["prepared_pages"]) == 1
+
+
+def test_automatic_import_preserves_explicit_metadata(client, monkeypatch):
+    import backend.app
+
+    def unexpected(*_, **kwargs):
+        pytest.fail("Explicit title and composer must not be sent through metadata OCR.")
+
+    monkeypatch.setattr(backend.app, "recognize_metadata", unexpected)
+    response = client.post("/api/documents", files={"files": ("scan.jpg", image("white"))},
+                           data={"title": "Manual title", "composer": "Manual composer"})
+    assert response.status_code == 201
+    assert response.json()[0]["title"] == "Manual title"
+    assert response.json()[0]["composer"] == "Manual composer"
+    assert len(response.json()[0]["prepared_pages"]) == 1
+
+
+def test_manual_preparation_never_runs_automatic_detection_or_metadata(client, monkeypatch):
+    import backend.app
+
+    def unexpected(*_, **kwargs):
+        pytest.fail("Manual preparation must not be replaced by automatic processing.")
+
+    monkeypatch.setattr(backend.app, "recognize_metadata", unexpected)
+    monkeypatch.setattr(backend.app, "automatic_recipe", unexpected)
+    response = client.post("/api/documents", files={"files": ("scan.jpg", image("white"))},
+                           data={"preparation": json.dumps([{"enabled": False}])})
+    assert response.status_code == 201
+    assert response.json()[0]["prepared_pages"] == []
+
+
+def test_automatic_import_ocr_is_per_document_not_per_upload(client, monkeypatch):
+    import backend.app
+    calls = []
+
+    def recognize(content, *, wait):
+        assert wait is True
+        calls.append(content)
+        return {"title": f"Title {len(calls)}", "composer": "", "warning": ""}
+
+    monkeypatch.setattr(backend.app, "recognize_metadata", recognize)
+    response = client.post("/api/documents", files=[
+        ("files", ("one.jpg", image("white"))), ("files", ("two.jpg", image("black")))
+    ])
+    assert response.status_code == 201
+    assert [doc["title"] for doc in response.json()] == ["Title 1", "Title 2"]
+
+
+def test_automatic_preparation_failure_is_atomic_and_receipt_can_retry(client, monkeypatch):
+    import backend.app
+    original = backend.app.automatic_recipe
+
+    def fail(*_):
+        raise ValueError("Preparation failed.")
+
+    monkeypatch.setattr(backend.app, "automatic_recipe", fail)
+    data = {"client_upload_id": str(uuid.uuid4())}
+    response = client.post("/api/documents", files={"files": ("scan.jpg", image("white"))}, data=data)
+    assert response.status_code == 422
+    assert client.get("/api/documents").json() == []
+    monkeypatch.setattr(backend.app, "automatic_recipe", original)
+    response = client.post("/api/documents", files={"files": ("scan.jpg", image("white"))}, data=data)
+    assert response.status_code == 201
+
+
+@pytest.mark.parametrize("limit", ["size", "pages"])
+def test_automatic_preparation_enforces_derivative_limits(client, monkeypatch, limit):
+    import backend.app
+    from backend.preparation import PageRecipe
+
+    original = image("white")
+    monkeypatch.setattr(backend.app, "automatic_recipe", lambda *args: PageRecipe(page=0))
+    monkeypatch.setattr(backend.app, "MAX_BATCH", len(original) + 1)
+    outputs = [b"x" * (len(original) + 2)] if limit == "size" else [b"x"] * 401
+    monkeypatch.setattr(backend.app, "prepare_page", lambda *args: (
+        ("whole", content) for content in outputs
+    ))
+    response = client.post("/api/documents", files={"files": ("scan.jpg", original)})
+    assert response.status_code == 413
+    assert client.get("/api/documents").json() == []
+
+
+def test_pdf_without_explicit_preparation_does_not_run_photo_pipeline(client, monkeypatch):
+    import backend.app
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("PDF imports must keep their opt-in preparation behavior.")
+
+    monkeypatch.setattr(backend.app, "automatic_recipe", unexpected)
+    monkeypatch.setattr(backend.app, "recognize_metadata", unexpected)
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        content = pdf.tobytes()
+    response = client.post("/api/documents", files={"files": ("scan.pdf", content)})
+    assert response.status_code == 201
+    assert response.json()[0]["prepared_pages"] == []

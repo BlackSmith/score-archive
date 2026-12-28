@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -19,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 from pydantic import TypeAdapter, ValidationError
 
-from backend.preparation import FileRecipe, PageRecipe, prepare_page, recognize_metadata, source_image
+from backend.preparation import FileRecipe, PageRecipe, automatic_recipe, prepare_page, recognize_metadata, source_image
 
 DATA = Path(os.environ.get("DATA_DIR", "data")).resolve()
 DATA.mkdir(parents=True, exist_ok=True)
@@ -234,9 +235,13 @@ def upload(
     derivatives = {}
     derivative_size = 0
     output_pages = 0
+    automatic_sources = set()
     for index, (_, content, media, count, digest) in enumerate(prepared):
         settings = recipes[index]
-        if not settings.enabled and not (group and any(recipe.enabled for recipe in recipes)):
+        automatic = not preparation and media != "application/pdf"
+        if automatic:
+            automatic_sources.add(digest)
+        if not automatic and not settings.enabled and not (group and any(recipe.enabled for recipe in recipes)):
             continue
         if count > 200 or any(recipe.page >= count for recipe in settings.pages):
             raise HTTPException(422, "Preparation supports at most 200 source pages per file; page numbers must exist.")
@@ -244,8 +249,9 @@ def upload(
         generated = []
         try:
             for page_number in range(count):
-                recipe = overrides.get(page_number, PageRecipe(page=page_number))
                 image = source_image(content, media, page_number)
+                recipe = (automatic_recipe(image, page_number) if automatic
+                          else overrides.get(page_number, PageRecipe(page=page_number)))
                 for side, png in prepare_page(image, recipe):
                     derivative_size += len(png)
                     output_pages += 1
@@ -264,8 +270,23 @@ def upload(
             path.write_bytes(content)
     for batch in batches:
         name = title.strip() or Path(batch[0][0]).stem
-        work = Work(id=str(uuid.uuid4()), title=name, composer=composer.strip(),
-                    instrument=instrument.strip(), tags=tags.strip(), notes="")
+        author = composer.strip()
+        notes = ""
+        if batch[0][4] in automatic_sources:
+            # Existing camera clients send this generated title, not a user edit.
+            placeholder = (client_upload_id is not None and group and re.fullmatch(
+                r"Captured score \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", title.strip()
+            ))
+            if not title.strip() or placeholder or not author:
+                metadata = recognize_metadata(derivatives[batch[0][4]][0][3], wait=True)
+                if (not title.strip() or placeholder) and metadata["title"]:
+                    name = metadata["title"]
+                if not author:
+                    author = metadata["composer"]
+                if metadata["warning"]:
+                    notes = "Automatic import: " + metadata["warning"]
+        work = Work(id=str(uuid.uuid4()), title=name, composer=author,
+                    instrument=instrument.strip(), tags=tags.strip(), notes=notes)
         doc = Document(id=str(uuid.uuid4()), work=work, title=name,
                        created_at=datetime.now(timezone.utc))
         db.add(doc)
