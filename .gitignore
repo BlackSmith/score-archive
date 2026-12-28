@@ -10,5 +10,7 @@ tmp/
 android/.gradle/
 android/**/build/
 android/local.properties
+*.jks
+*.keystore
 /ci-reports/
 *.local.yml

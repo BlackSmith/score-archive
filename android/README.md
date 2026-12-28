@@ -26,10 +26,87 @@ The installable, debug-signed APK is
 `org.scorearchive.app`. The Gradle wrapper downloads Gradle 8.11.1 on first use.
 Build artifacts, the local SDK path, and SDK tools are not committed.
 
-This is a test build, not a Play Store release. A production release needs a
-privately managed signing key and release-signing configuration. Keep the same
-signing key for future updates; do not commit signing keys. WebView debugging
-is enabled only in debug builds.
+The debug APK is a test build, not a Play Store release. Signed release builds
+use a privately managed keystore configured through the environment variables
+below. Keep the same signing key for future updates; do not commit signing keys.
+WebView debugging is enabled only in debug builds.
+
+## Application updates through GitHub Releases
+
+The app checks public stable releases of `BlackSmith/score-archive` while the
+library is open, at most once every six hours. It does not check while in Reading
+mode or run a background notification service. **Settings → Check for updates**
+checks immediately. Automatic offers appear once per version; manual checks can
+offer a previously dismissed version again.
+
+After you accept an offer, the app downloads the full APK over HTTPS into its
+private update cache. Before installation it checks the published SHA-256 and
+size, application ID, higher `versionCode`, Android compatibility, and exact
+signing identity against the installed package. The app does not support signing
+key rotation. Metadata/APKs are restricted to this repository's release paths;
+redirects are restricted to known HTTPS GitHub asset hosts. No GitHub token or
+archive-server credentials are bundled or sent.
+
+Android may first ask you to allow **Install unknown apps** for Score Archive.
+After returning from that setting, Android's package installer asks you to
+confirm the update. Installation is not silent. The app keeps its existing
+photos, upload queue, settings and downloaded scores. Cancelling leaves the
+installed app unchanged. Keep the library open during downloads; if you leave
+for the camera, installer launch waits until you return to the library.
+
+### First installation and existing debug APKs
+
+Install the first update-capable version manually, using `adb install -r` or by
+opening the APK on the tablet. Versions older than `0.4.0` cannot discover updates.
+Every later APK must use the **exact same private signing key** as the installed
+app, not merely the same key alias, password or certificate subject.
+
+CI debug keys are ephemeral and are not suitable for stable distribution. A
+tablet using a debug APK requires its original signing keystore for an in-place
+transition. A newly generated release key cannot update that installation.
+Do not uninstall the app to bypass a signature mismatch: doing so deletes
+unsynchronized photos and other private data. Back up the original keystore
+securely before configuring release publishing.
+
+### Local signed release builds
+
+Set these variables in the build environment (keep passwords out of scripts,
+shell history and repository files):
+
+| Environment variable | Value |
+| --- | --- |
+| `SCORE_ARCHIVE_KEYSTORE_FILE` | Absolute path to the existing private signing keystore |
+| `SCORE_ARCHIVE_STORE_PASSWORD` | Keystore password |
+| `SCORE_ARCHIVE_KEY_ALIAS` | Existing signing-key alias |
+| `SCORE_ARCHIVE_KEY_PASSWORD` | Signing-key password |
+
+Build the frontend, then run `./gradlew assembleRelease` from `android/`. The
+signed APK is `app/build/outputs/apk/release/app-release.apk`. Without a configured
+keystore, release builds stay unsigned and cannot be distributed as updates.
+Debug builds continue using their normal debug key.
+
+### Publishing a new version
+
+1. Configure the repository's GitHub Actions secrets:
+   `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+   `ANDROID_KEY_PASSWORD`. The first secret contains the base64-encoded keystore;
+   never publish or commit it.
+2. Increase **both** `versionCode` and `versionName` in `android/app/build.gradle`.
+   Use a stable numeric version such as `0.4.0`; every published `versionCode`
+   must be higher than all previously distributed versions.
+3. Commit the version change and push its matching tag, for example `v0.4.0`.
+   Branch pushes alone do not publish an Android release.
+4. After all CI checks pass, the release job builds/signs an APK, verifies its
+   signature, and creates a GitHub Release with `score-archive-android.apk` and
+   `score-archive-android.json`. The tag must match the APK's `versionName`.
+   Assets upload to a draft before it is published as the latest stable release.
+   Missing secrets fail publication; pull requests cannot access this job.
+
+Published releases are not overwritten on rerun. A failed draft upload may be
+retried; an already published version requires a new version/tag. The updater
+uses the latest public stable release, not CI debug artifacts, prereleases,
+drafts, or every push to `master`. Keep Android assets on each latest stable
+release. Private repositories are not supported by this token-free updater.
 
 ## Install and test over USB
 

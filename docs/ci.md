@@ -67,6 +67,45 @@ uninstall an existing app with unsynchronized photos merely to install a CI
 artifact: uninstalling deletes its private data. Stable update signing requires
 a separately configured, privately managed keystore.
 
+## Publishing Android application updates
+
+After the required checks pass, pushes of `v*` tags also run a separate
+**Publish signed Android release** job. Unlike the GHCR job, it has narrowly
+scoped `contents: write` permission and requires these repository secrets:
+
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_STORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+The keystore is decoded to a private temporary file, used only to sign the release
+APK, and removed in an always-run cleanup step. The regular CI debug/release
+checks do not receive signing secrets. Pull requests and branch pushes cannot
+publish Android releases.
+
+Increase Android's `versionCode` monotonically and make the pushed tag match
+`versionName` exactly (`v0.4.0` for `0.4.0`). The release job verifies the signed
+APK using `apksigner`; `scripts/ci/android_release.py` reads its actual package
+metadata using `aapt`, rejects debuggable/wrong-package/version-mismatched APKs,
+and creates:
+
+- `score-archive-android.apk`: signed APK.
+- `score-archive-android.json`: `versionCode`, `versionName`, and APK `sha256`.
+
+The job uploads both assets to a draft release before publishing it as latest.
+A partial draft can be retried, but published assets are never overwritten.
+Missing secrets or an invalid APK fail release publishing without exposing an
+incomplete update. Publishing the container image and Android release are
+separate jobs after the shared test gate.
+
+Use the **same signing key as existing tablet installations**, including when
+transitioning from a locally built debug APK. Do not generate a replacement key
+or uninstall an app containing unuploaded photos just to resolve a mismatch.
+The updater checks package, version, checksum and signer before asking Android
+to install; users still confirm installation and may need to allow installs from
+Score Archive. See [the Android guide](../android/README.md#application-updates-through-github-releases)
+for setup and first-install requirements.
+
 ## Publishing to GitHub Container Registry
 
 After all required checks pass, pushes to `master` and version tags matching `v*`
@@ -111,8 +150,9 @@ The runtime smoke test runs on amd64; arm64 is cross-built, not runtime-tested.
 Package visibility is controlled separately in GitHub Packages; public
 repositories do not necessarily imply anonymously pullable packages.
 
-Publishing does not deploy to a NAS, change database contents, or create a GitHub
-Release. Release signing and deployment remain separate operations.
+Container publishing does not deploy to a NAS or change database contents.
+The separate Android tag job creates a signed GitHub Release as described above;
+it does not install updates on devices or configure signing secrets automatically.
 
 ## Maintenance and local checks
 

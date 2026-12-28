@@ -22,6 +22,8 @@ PDFs and scans, prepare readable pages, and take your selected scores offline.
   removal/retakes and explicit score boundaries without metadata prompts.
 - **Upload later:** app-private drafts and a persistent, server-bound queue retain
   photos across restarts and retry interrupted transfers without duplicate imports.
+- **Update the Android app:** checks for stable GitHub Releases and offers a
+  verified APK download followed by Android's confirmation-based installer.
 
 > **Private-network application:** authentication is not implemented. Do not expose
 > the server directly to the Internet. Use a trusted network and trusted HTTPS.
@@ -137,6 +139,10 @@ at the bottom.
 Camera thumbnails can be reviewed, removed or retaken offline; **Next score**
 separates works without requiring metadata before capture. Queued pages upload
 when their server becomes reachable. See the Android guide for storage and retry behavior.
+**Settings → Check for updates** checks public GitHub Releases manually; the
+library also checks periodically while open. Updates require a matching signing
+key and user confirmation. See [Android update setup](android/README.md#application-updates-through-github-releases)
+before publishing or transitioning an existing debug installation.
 
 ## Import behavior
 

@@ -83,6 +83,20 @@
 - Physical Lenovo TB372FC (Android 15/API 35) supports the reader's web
   fullscreen and wake lock over USB-forwarded localhost, as well as native
   Reading mode. This does not establish wake-lock support over plain LAN HTTP.
+- AppUpdater checks public `BlackSmith/score-archive` stable GitHub Releases in the
+  open library every six hours (not during reading); native Settings offers manual
+  checks. It consumes exact `score-archive-android.apk`/`.json` release assets; the
+  JSON carries versionCode, versionName and SHA-256. Token-free GitHub HTTPS only,
+  bounded redirects/downloads, package/version/min-SDK and exact current-signer
+  checks precede a read-only FileProvider grant and user-confirmed Android installer.
+  Unknown-source permission returns through MainActivity request code 3. Downloads
+  are in private `cache/updates`; installer launch waits for the library foreground.
+  No silent installation, background update notification service or key rotation.
+- Android release signing is optional locally via `SCORE_ARCHIVE_KEYSTORE_FILE`,
+  `SCORE_ARCHIVE_STORE_PASSWORD`, `SCORE_ARCHIVE_KEY_ALIAS`, `SCORE_ARCHIVE_KEY_PASSWORD`.
+  Without these, normal CI release builds are unsigned; CI debug keys are ephemeral.
+  An existing tablet's original signing key is required for in-place upgrades,
+  including the first manual installation of the update-capable app.
 
 ## Environment
 
@@ -93,6 +107,13 @@
   or by manual opt-in on those refs; pull requests never publish.
   Successful master publications update both `stable` and `latest`, plus the
   full commit SHA tag. A push builds its branch tip, not intermediate commits.
+- Successful v* tag pushes additionally publish signed Android GitHub Releases
+  using four ANDROID_* signing secrets (see android/README.md). The release tag
+  must match the APK versionName; versionCode must increase for each release.
+  `scripts/ci/android_release.py` packages verified non-debuggable APKs. Assets
+  upload to a draft before publication; already published releases are not replaced.
+  Branch pushes do not publish Android releases. Secret setup and actual release
+  creation are separate user operations, not performed by implementing this flow.
 - The custom Android instrumentation runner uses finish code `-1` for success;
   `adb` exit status alone is not a test result. CI must use `am instrument -w -r`:
   without raw mode, Android prints only the runner's `stream` and suppresses the

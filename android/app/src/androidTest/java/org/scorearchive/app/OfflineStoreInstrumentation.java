@@ -81,6 +81,7 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
                 interruptedTransfers(server);
                 cameraDraftRecovery();
                 systemCameraIntent();
+                applicationUpdates();
                 captureDuringUpload(server);
                 progress.append("PASS draft transfer, isolated preferences, independent editable photos\n");
                 server.assertHealthy();
@@ -441,6 +442,84 @@ public final class OfflineStoreInstrumentation extends Instrumentation {
         check(contract.parseResult(Activity.RESULT_OK, null),
             "Successful capture does not require thumbnail result data");
         progress.append("PASS system-camera full-resolution intent, URI grants and result contract\n");
+    }
+
+    private void applicationUpdates() throws Exception {
+        String version = "0.4.1";
+        long code = BuildConfig.VERSION_CODE + 1L;
+        JSONObject metadata = new JSONObject().put("versionName", version).put("versionCode", code)
+            .put("sha256", String.join("", Collections.nCopies(64, "a")));
+        JSONObject apk = new JSONObject().put("name", UpdateClient.APK_NAME).put("size", 1234)
+            .put("browser_download_url", UpdateClient.RELEASES + "v" + version + "/" + UpdateClient.APK_NAME);
+        JSONObject release = new JSONObject().put("tag_name", "v" + version).put("draft", false)
+            .put("prerelease", false).put("assets", new JSONArray().put(apk));
+        UpdateClient.Release update = UpdateClient.parse(release, metadata);
+        equal(code, update.code, "Read Android versionCode rather than comparing version strings");
+        equal(version, update.version, "Read stable Android versionName");
+        for (String field : new String[]{"draft", "prerelease"}) {
+            JSONObject invalid = new JSONObject(release.toString()).put(field, true);
+            expectFailure(() -> UpdateClient.parse(invalid, metadata), "Reject non-public stable release " + field);
+        }
+        JSONObject invalidMetadata = new JSONObject(metadata.toString()).put("sha256", "invalid");
+        expectFailure(() -> UpdateClient.parse(release, invalidMetadata), "Require APK checksum");
+        JSONObject invalidVersion = new JSONObject(metadata.toString()).put("versionName", "0.4.2");
+        expectFailure(() -> UpdateClient.parse(release, invalidVersion), "Match APK versionName to release tag");
+        JSONObject invalidSize = new JSONObject(release.toString());
+        invalidSize.getJSONArray("assets").getJSONObject(0).put("size", UpdateClient.MAX_APK + 1);
+        expectFailure(() -> UpdateClient.parse(invalidSize, metadata), "Bound APK download size");
+        JSONObject invalidAsset = new JSONObject(release.toString());
+        invalidAsset.getJSONArray("assets").getJSONObject(0).put("browser_download_url",
+            "https://github.com/other/repository/releases/download/v0.4.1/" + UpdateClient.APK_NAME);
+        expectFailure(() -> UpdateClient.parse(invalidAsset, metadata), "Reject APK from another repository");
+        for (String url : new String[]{"http://github.com/file", "https://github.com.evil.example/file",
+                "https://github.com@evil.example/file", "https://github.com:444/file", "file:///tmp/update.apk",
+                "https://github.com/file#fragment"}) {
+            expectFailure(() -> UpdateClient.validateUrl(new java.net.URL(url)), "Reject untrusted update URL");
+        }
+        UpdateClient.validateUrl(new java.net.URL("https://release-assets.githubusercontent.com/file?token=fixture"));
+        UpdateClient.validateUrl(new java.net.URL("https://github.com/BlackSmith/score-archive"));
+
+        android.content.pm.PackageManager manager = getTargetContext().getPackageManager();
+        int flags = android.os.Build.VERSION.SDK_INT >= 28
+            ? android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES : android.content.pm.PackageManager.GET_SIGNATURES;
+        android.content.pm.PackageInfo installed = manager.getPackageInfo(getTargetContext().getPackageName(), flags);
+        android.content.pm.PackageInfo candidate = manager.getPackageArchiveInfo(
+            getTargetContext().getApplicationInfo().sourceDir, flags);
+        check(candidate != null, "Parse installed fixture APK");
+        expectFailure(() -> UpdateClient.verifyPackage(installed, candidate, code, version), "Reject non-newer APK");
+        if (android.os.Build.VERSION.SDK_INT >= 28) candidate.setLongVersionCode(code);
+        else candidate.versionCode = (int) code;
+        candidate.versionName = version;
+        UpdateClient.verifyPackage(installed, candidate, code, version);
+        expectFailure(() -> UpdateClient.verifyPackage(installed, candidate, code + 1, version),
+            "Match the manifest versionCode");
+        expectFailure(() -> UpdateClient.verifyPackage(installed, candidate, code, "0.4.2"),
+            "Match the manifest versionName");
+        int minimum = candidate.applicationInfo.minSdkVersion;
+        candidate.applicationInfo.minSdkVersion = android.os.Build.VERSION.SDK_INT + 1;
+        expectFailure(() -> UpdateClient.verifyPackage(installed, candidate, code, version), "Reject incompatible Android version");
+        candidate.applicationInfo.minSdkVersion = minimum;
+        candidate.packageName = "org.other.app";
+        expectFailure(() -> UpdateClient.verifyPackage(installed, candidate, code, version), "Reject different application ID");
+        candidate.packageName = installed.packageName;
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            candidate.signingInfo = manager.getPackageInfo("android", flags).signingInfo;
+        } else candidate.signatures = new android.content.pm.Signature[]{new android.content.pm.Signature(new byte[]{1, 2})};
+        expectFailure(() -> UpdateClient.verifyPackage(installed, candidate, code, version),
+            "Reject different signing identity");
+        if (android.os.Build.VERSION.SDK_INT >= 28) candidate.signingInfo = null;
+        else candidate.signatures = null;
+        expectFailure(() -> UpdateClient.verifyPackage(installed, candidate, code, version), "Reject missing signing identity");
+        expectFailure(() -> UpdateClient.verifyPackage(installed, null, code, version), "Reject an invalid APK");
+        Uri shared = androidx.core.content.FileProvider.getUriForFile(getTargetContext(),
+            getTargetContext().getPackageName() + ".updates",
+            new File(getTargetContext().getCacheDir(), "updates/update.apk"));
+        equal("content", shared.getScheme(), "Share update through a content URI");
+        expectFailure(() -> androidx.core.content.FileProvider.getUriForFile(getTargetContext(),
+            getTargetContext().getPackageName() + ".updates",
+            new File(getTargetContext().getFilesDir(), "captures/unshared.jpg")),
+            "Update provider cannot expose photo drafts");
+        progress.append("PASS update release metadata, HTTPS allowlist, package/version/signing identity and isolated provider\n");
     }
 
     private static void cameraJpeg(File file, int color) throws IOException {

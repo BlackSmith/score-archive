@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private boolean foreground;
     private boolean reading;
     private OfflineStore store;
+    private AppUpdater updater;
     private WebView web;
     private FrameLayout content;
     private View fullscreenView;
@@ -69,6 +70,7 @@ public class MainActivity extends Activity {
             if (!foreground || destroyed) return;
             refresh();
             sync();
+            if (!reading) updater.check(false);
             timer.postDelayed(this, 10000);
         }
     };
@@ -77,6 +79,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         server = getPreferences(MODE_PRIVATE).getString("server", DEFAULT_SERVER);
         store = OfflineStore.shared(this);
+        updater = new AppUpdater(this, () -> foreground && !reading);
         content = new FrameLayout(this);
         content.setBackgroundColor(Color.rgb(248, 249, 246));
         web = new WebView(this);
@@ -384,11 +387,13 @@ public class MainActivity extends Activity {
         int padding = Math.round(20 * getResources().getDisplayMetrics().density);
         holder.setPadding(padding, 0, padding, 0);
         holder.addView(input, new LinearLayout.LayoutParams(-1, -2));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Connection settings")
-            .setMessage((online ? "Connected" : "Server unavailable — showing local scores")
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Settings")
+            .setMessage("App version " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")\n"
+                + (online ? "Connected" : "Server unavailable — showing local scores")
                 + "\nServer root URL. Use trusted HTTPS or a trusted private network. "
                 + "Downloads stay separate for each server; queued photos keep their original destination.")
-            .setView(holder).setNegativeButton("Cancel", null).setPositiveButton("Save connection", null).create();
+            .setView(holder).setNegativeButton("Cancel", null).setPositiveButton("Save connection", null)
+            .setNeutralButton("Check for updates", (ignored, which) -> updater.check(true)).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String value = input.getText().toString().trim();
             Uri uri = Uri.parse(value);
@@ -521,10 +526,12 @@ public class MainActivity extends Activity {
             fileCallback = null;
         }
         if (requestCode == CAPTURE) { publish(); refresh(); sync(); }
+        if (requestCode == AppUpdater.INSTALL_PERMISSION) updater.permissionResult();
     }
 
     @Override protected void onPause() {
         foreground = false;
+        updater.pause();
         timer.removeCallbacks(retry);
         web.onPause();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -536,12 +543,14 @@ public class MainActivity extends Activity {
         if (web != null) web.onResume();
         if (reading) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         foreground = true;
+        updater.resume();
         timer.removeCallbacks(retry);
         timer.post(retry);
     }
 
     @Override protected void onDestroy() {
         destroyed = true;
+        updater.close();
         timer.removeCallbacks(retry);
         io.shutdownNow();
         network.shutdownNow();

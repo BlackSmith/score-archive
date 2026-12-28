@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
 ### Fixed
 
 - Recognize Android camera placeholder titles with their eight-character UUID
@@ -13,6 +15,12 @@
 
 ### Added
 
+- Add Android GitHub Releases update checks, manual checking in Settings, bounded
+  HTTPS APK downloads with checksum/package/version/signing-identity checks, and
+  user-confirmed system installation without deleting application data.
+- Publish signed Android APKs and version manifests after successful version-tag
+  CI runs using a private persistent keystore, draft-first release publication,
+  release-packaging tests, and documented debug-key migration requirements.
 - Add an optional Android system-camera action alongside continuous CameraX
   capture, using private full-resolution output, temporary URI grants, shared
   draft/upload handling, and safe cancelled/interrupted retakes.
