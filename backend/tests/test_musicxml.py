@@ -270,8 +270,39 @@ def test_excessive_archive_members_and_missing_roots_are_rejected(tmp_path):
         musicxml.read_export(path)
 
 
+@pytest.mark.parametrize("dpi", [72, 96, 300, 600])
+def test_pdf_book_rasterizes_to_prepared_pixels_independent_of_png_dpi(tmp_path, dpi):
+    path = tmp_path / "prepared.png"
+    Image.new("L", (2042, 2705), "white").save(path, dpi=(dpi, dpi))
+    destination = tmp_path / "book.pdf"
+    original = path.read_bytes()
+    musicxml._write_book([path], destination)
+    with pymupdf.open(destination) as pdf:
+        pixmap = pdf[0].get_pixmap(dpi=musicxml.PDF_DPI)
+        assert pixmap.width == pytest.approx(2042, abs=1)
+        assert pixmap.height == pytest.approx(2705, abs=1)
+        assert pixmap.width * pixmap.height < 20_000_000
+    assert path.read_bytes() == original
+
+
+def test_oversized_prepared_pages_are_bounded_without_rewriting_images(tmp_path):
+    path = tmp_path / "large.png"
+    Image.new("L", (6000, 4000), "white").save(path)
+    original = path.read_bytes()
+    destination = tmp_path / "book.pdf"
+    musicxml._write_book([path], destination)
+    with pymupdf.open(destination) as pdf:
+        width = pdf[0].rect.width * musicxml.PDF_DPI / 72
+        height = pdf[0].rect.height * musicxml.PDF_DPI / 72
+        assert width * height == pytest.approx(musicxml.MAX_RENDER_PIXELS, rel=.0001)
+        assert width / height == pytest.approx(1.5)
+    assert path.read_bytes() == original
+
+
 def test_runner_builds_a_single_ordered_book_and_reads_mxl(tmp_path, monkeypatch):
     monkeypatch.setattr(musicxml, "executable", lambda: "/audiveris")
+    monkeypatch.setenv("TESSDATA_PREFIX", "/metadata-ocr-data")
+    monkeypatch.setenv("OMR_TESSDATA_PREFIX", "/audiveris-legacy-data")
     paths = []
     for i, size in enumerate([(300, 400), (500, 600)]):
         path = tmp_path / f"page-{i}.png"
@@ -282,7 +313,9 @@ def test_runner_builds_a_single_ordered_book_and_reads_mxl(tmp_path, monkeypatch
         def __init__(self, args, **kwargs):
             assert args[:4] == ["/audiveris", "-batch", "-transcribe", "-export"]
             assert "org.audiveris.omr.text.Language.defaultSpecification=eng+ces" in args
+            assert "org.audiveris.omr.image.AdaptiveDescriptor.meanCoeff=0.8" in args
             assert kwargs["start_new_session"] and kwargs["stdin"] == musicxml.subprocess.DEVNULL
+            assert kwargs["env"]["TESSDATA_PREFIX"] == "/audiveris-legacy-data"
             with pymupdf.open(args[-1]) as pdf:
                 assert len(pdf) == 2
                 assert pdf[0].rect.width < pdf[1].rect.width
@@ -301,6 +334,7 @@ def test_runner_builds_a_single_ordered_book_and_reads_mxl(tmp_path, monkeypatch
 
     monkeypatch.setattr(musicxml.subprocess, "Popen", Process)
     assert musicxml.convert(paths, tmp_path) == [musicxml.normalize_musicxml(SCORE)]
+    assert musicxml.os.environ["TESSDATA_PREFIX"] == "/metadata-ocr-data"
     assert not list(tmp_path.glob("musicxml-*"))
 
 
@@ -333,4 +367,39 @@ def test_runner_failure_removes_scratch_and_kills_timed_out_group(tmp_path, monk
     with pytest.raises(musicxml.ConversionError):
         musicxml.convert([path], tmp_path)
     assert bool(killed) == (failure == "timeout")
+    assert not list(tmp_path.glob("musicxml-*"))
+
+
+@pytest.mark.parametrize(("diagnostic", "message"), [
+    ("java.lang.OutOfMemoryError: Java heap space", "ran out of memory"),
+    ("With a too low interline value of 8 pixels", "Staff lines are too small"),
+    ("No regularly spaced lines found", "could not detect regular staff lines"),
+    ("java.lang.NullPointerException", "failed while recognizing notation"),
+    ("Denominator is zero", "failed while recognizing notation"),
+])
+def test_runner_logs_bounded_engine_diagnostics_and_identifies_errors(tmp_path, monkeypatch, caplog, diagnostic, message):
+    path = tmp_path / "page.png"
+    Image.new("L", (100, 200), "white").save(path)
+    monkeypatch.setattr(musicxml, "executable", lambda: "/audiveris")
+
+    class Process:
+        def __init__(self, *args, **kwargs):
+            kwargs["stdout"].write(b"discarded-prefix" + b"x" * 20_000 + b"\n" + diagnostic.encode())
+            kwargs["stdout"].flush()
+            assert kwargs["stderr"] == musicxml.subprocess.STDOUT
+
+        def wait(self, **kwargs):
+            return 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(musicxml.subprocess, "Popen", Process)
+    with pytest.raises(musicxml.ConversionError, match=message):
+        musicxml.convert([path], tmp_path)
+    assert diagnostic in caplog.text
+    assert "discarded-prefix" not in caplog.text
     assert not list(tmp_path.glob("musicxml-*"))

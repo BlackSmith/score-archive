@@ -26,12 +26,13 @@ export function ReprocessConfirmation({ title, busy, error, onCancel, onConfirm 
       <p>This replaces prepared pages and removes their MusicXML transcription, which can be regenerated afterward. Originals and saved manual metadata are kept.
         Save any unsaved edits before continuing. Downloaded copies are not refreshed automatically.</p>
       <p>Processing can take a while. Review the resulting pages for clipped or overlapping sheets.</p>
+      <p>The task joins the server queue and continues after this dialog closes. A notification reports completion or the failure reason.</p>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="delete-actions">
       <button ref={cancel} type="button" disabled={busy} onClick={onCancel}>Cancel</button>
       <button className="accent" type="button" disabled={busy} onClick={onConfirm}>
-        {busy ? "Reprocessing…" : "Reprocess photographs"}
+        {busy ? "Queuing…" : "Reprocess photographs"}
       </button>
     </div>
   </dialog>;

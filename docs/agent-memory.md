@@ -2,6 +2,16 @@
 
 ## Architecture
 
+- Background processing: `backend/jobs.py` elects a single FIFO worker using
+  DATA_DIR/.jobs.worker.lock; enqueue is serialized with .jobs.enqueue.lock.
+  `background_jobs` is additive (no document FK), UUID request IDs deduplicate
+  network retries. Queued work survives restart; interrupted running work fails.
+  Success and output replacement commit together, before blob cleanup.
+  Per-document dependencies use the predecessor's committed result snapshot.
+  Legacy synchronous endpoints remain; the UI uses HTTP202 `/documents/{id}/jobs`.
+  `/api/jobs/ws` publishes snapshots/heartbeats; the client reconnects and polls
+  every10s as fallback. Proxy upgrades must preserve Host. UI notices are shared,
+  dismissed locally per server, and portalled into the fullscreen reader.
 - FastAPI + SQLAlchemy, PostgreSQL in Docker Compose; SQLite for local development.
 - React + TypeScript + Vite; PDF.js renders PDFs client-side, canvas renders images.
 - Originals are immutable, SHA-256-addressed files outside the database.
@@ -105,6 +115,31 @@
   Prev/Next chooses movements, not image pages. Download on web for external
   editing; no built-in editor or MIDI playback/export. Existing Start playing
   remains fullscreen reading/wake-lock, not audio.
+- OMR PDF pages must use explicit pixel-to-point conversion at 300 DPI, independent
+  of PNG DPI metadata. PyMuPDF image[0].rect with 96-DPI PNGs inflated 2042x2705
+  pixels to 6381x8453 in Audiveris, exceeding its hard 20 MP limit. Cap temporary
+  rendering at 18 MP; never rewrite prepared images. Set adaptive meanCoeff=0.8:
+  the 0.7 default erased faint staves on RYBA's second photograph. Audiveris 5.11
+  hardcodes OEM_TESSERACT_ONLY; Debian LSTM-only eng/ces data fail initialization.
+  Dockerfile.omr installs checksum-pinned full tessdata 4.1.0 eng/ces separately;
+  OMR_TESSDATA_PREFIX overrides TESSDATA_PREFIX for the child only. Keep metadata
+  OCR on existing language data. Log a bounded 16 KiB tail on failed/timed-out OMR.
+- A successful engine run is not sufficient to validate the user-visible workflow:
+  exercise the complete conversion API, validation and persistence on exact
+  prepared-page copies. Audiveris also rejects very small staff spacing (observed
+  6–9 px on Last Christmas) after the maximum-pixel issue is corrected; OMR input
+  normalization needs a lower-resolution policy as well as an upper pixel bound.
+  Simply doubling Last Christmas's temporary input bypassed the low-spacing check
+  but still failed full-document transcription in Audiveris 5.11.0 (zero-denominator
+  and null-staff/stem exceptions on several sheets). Do not present upscaling alone
+  as a verified fix or publish partial exports as complete transcription.
+- NAS HTTPS score traffic passes through the `nginx` container's
+  `/etc/nginx/conf.d/score.conf`, proxying to host.docker.internal:55000. Its default
+  upstream read timeout can return a client error after 60s while synchronous OMR
+  continues and later stores successful MusicXML. Confirm with nginx's "upstream
+  timed out" logs and refresh document exports before retrying. This is separate
+  from an actual Audiveris recognition failure; async conversion jobs would avoid
+  relying on a long-held browser/proxy request.
 - `android/` is a native Java WebView client with app-private offline snapshots,
   not a bundled backend. It loads a user-configured server (default `http://127.0.0.1:5000`
   for `adb reverse tcp:5000 tcp:5000`). Application ID: `org.scorearchive.app`.
@@ -197,6 +232,21 @@
 - Test NAS access: `root@tvserver` (hostname NAS); actual Compose directory is
   `/volume1/Docker/score_archiv`, not `score_archive`. App container:
   `score_archiv-app-1`; host port 55000 maps to container port 5000.
+- NAS OMR deployment keeps `docker-compose.yml` and existing `data`/`db` bind mounts.
+  `Dockerfile.omr` plus `update-omr.sh` live in that directory. The script (source:
+  scripts/deploy/update-omr.sh) pulls GHCR latest, builds against its immutable
+  digest with stdin-only Dockerfile context (no secrets/archive build context),
+  checks Audiveris headless startup, writes only SCORE_ARCHIVE_IMAGE in .env to a
+  local `score-archive:omr-<full-revision>` image and recreates app only. Use it for
+  updates, not plain compose pull of the local extended image. Docker executable:
+  /usr/local/bin/docker. Audiveris 5.11.0 amd64 installer requires /usr/share/applications,
+  /usr/share/desktop-directories, /usr/share/mime/packages and /etc/xdg/menus before
+  apt configuration; otherwise xdg-desktop-menu postinst exits 3 in slim images.
+  The Docker build/startup has been verified on the NAS, not in regular multiarch CI.
+  Running images may carry org.scorearchive.local-patch when a tested repair is
+  overlaid on a published app image. The updater refuses the same upstream revision
+  in that case, preventing an unpublished repair from being silently reverted.
+  After publishing the repair, the newer revision can replace the local overlay.
 - `.github/workflows/ci.yml` gates publication on backend/frontend, Android custom
   instrumentation, workflow validation and a Docker/PostgreSQL smoke test. GHCR
   publishing runs automatically after successful pushes to master/version tags,

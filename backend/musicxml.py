@@ -1,5 +1,6 @@
 """Local, opt-in Audiveris conversion; never synthesize missing musical material."""
 
+import logging
 import os
 import re
 import shutil
@@ -11,12 +12,15 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as XML
 
 import pymupdf
+from PIL import Image
 from defusedxml.ElementTree import fromstring
 from defusedxml.common import DefusedXmlException
 
 MAX_XML = 10 * 1024 * 1024
 MAX_SCORES = 20
 MAX_OMR_PAGES = 50
+PDF_DPI = 300
+MAX_RENDER_PIXELS = 18_000_000
 
 
 class ConversionError(ValueError):
@@ -85,6 +89,30 @@ def read_export(path: Path):
         raise ConversionError("Invalid compressed MusicXML export.") from exc
 
 
+def _write_book(pages: list[Path], destination: Path):
+    """Keep 300-DPI PDF rasterization within Audiveris' 20-megapixel limit."""
+    with pymupdf.open() as pdf:
+        for path in pages:
+            with Image.open(path) as image:
+                width, height = image.size
+            scale = min(1, (MAX_RENDER_PIXELS / (width * height)) ** .5)
+            # PDF dimensions are points, not pixels. Using image[0].rect imports
+            # PNG DPI metadata (often 96), causing 3.125x enlargement at 300 DPI.
+            sheet = pdf.new_page(width=width * scale * 72 / PDF_DPI,
+                                 height=height * scale * 72 / PDF_DPI)
+            sheet.insert_image(sheet.rect, filename=str(path))
+        pdf.save(destination)
+
+
+def _report_failure(log, result):
+    """Log only a bounded diagnostic tail; do not expose engine traces to clients."""
+    log.seek(0, os.SEEK_END)
+    log.seek(max(0, log.tell() - 16 * 1024))
+    tail = log.read().decode("utf-8", errors="replace")
+    logging.getLogger(__name__).warning("Audiveris failed (%s). Output tail:\n%s", result, tail)
+    return tail
+
+
 def convert(pages: list[Path], workspace: Path):
     """Convert one ordered document; return every exported movement, or fail fully."""
     command = executable()
@@ -98,30 +126,38 @@ def convert(pages: list[Path], workspace: Path):
         output = area / "output"
         output.mkdir()
         # A single PDF book keeps the prepared reading order and voices across pages.
-        with pymupdf.open() as pdf:
-            for path in pages:
-                with pymupdf.open(path) as image:
-                    rect = image[0].rect
-                    sheet = pdf.new_page(width=rect.width, height=rect.height)
-                    sheet.insert_image(sheet.rect, filename=str(path))
-            pdf.save(input_path)
+        _write_book(pages, input_path)
         args = [command, "-batch", "-transcribe", "-export",
                 "-constant", "org.audiveris.omr.text.Language.defaultSpecification=eng+ces",
+                "-constant", "org.audiveris.omr.image.AdaptiveDescriptor.meanCoeff=0.8",
                 "-output", str(output), "--", str(input_path)]
         env = {**os.environ, "JAVA_TOOL_OPTIONS":
                os.environ.get("OMR_JAVA_OPTIONS", "-Xmx2g -Djava.awt.headless=true -Dsun.java2d.uiScale=1")}
+        if os.environ.get("OMR_TESSDATA_PREFIX"):
+            env["TESSDATA_PREFIX"] = os.environ["OMR_TESSDATA_PREFIX"]
         try:
-            with subprocess.Popen(args, cwd=area, env=env, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  start_new_session=True) as process:
-                try:
-                    result = process.wait(timeout=600)
-                except subprocess.TimeoutExpired as exc:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
-                    raise ConversionError("MusicXML conversion timed out after ten minutes.") from exc
-            if result:
-                raise ConversionError("Audiveris could not transcribe this document. Prepared pages were kept.")
+            with tempfile.TemporaryFile(dir=area) as log:
+                with subprocess.Popen(args, cwd=area, env=env, stdin=subprocess.DEVNULL,
+                                      stdout=log, stderr=subprocess.STDOUT,
+                                      start_new_session=True) as process:
+                    try:
+                        result = process.wait(timeout=600)
+                    except subprocess.TimeoutExpired as exc:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()
+                        _report_failure(log, "timeout")
+                        raise ConversionError("MusicXML conversion timed out after ten minutes.") from exc
+                if result:
+                    tail = _report_failure(log, result)
+                    if "OutOfMemoryError" in tail:
+                        raise ConversionError("Audiveris ran out of memory. Prepared pages were kept.")
+                    if "too low interline" in tail:
+                        raise ConversionError("Staff lines are too small for reliable recognition. Use a higher-resolution image. Prepared pages were kept.")
+                    if "No regularly spaced lines found" in tail:
+                        raise ConversionError("Audiveris could not detect regular staff lines. Review the prepared images.")
+                    if "NullPointerException" in tail or "Denominator is zero" in tail:
+                        raise ConversionError("Audiveris failed while recognizing notation on one or more pages. Manual correction may be needed. Prepared pages were kept.")
+                    raise ConversionError("Audiveris could not transcribe this document. Prepared pages were kept.")
         except OSError as exc:
             raise ConversionError("Audiveris could not be started on this server.") from exc
         paths = sorted((path for path in output.rglob("*")

@@ -9,6 +9,7 @@ import { DeleteConfirmation } from "./DeleteConfirmation";
 import { ReprocessConfirmation } from "./ReprocessConfirmation";
 import { MusicXMLConfirmation } from "./MusicXMLConfirmation";
 import { MusicXMLView } from "./MusicXMLView";
+import { BackgroundJob, JobNotifications, newRequestId } from "./JobNotifications";
 import { apiFetch, apiUrl, isTablet, setTabletServer, tabletAction, TabletState } from "./tablet";
 import "./style.css";
 
@@ -38,7 +39,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
   const sourceUrl = (kind: "files" | "prepared-pages" | "musicxml", id: string) =>
     isTablet && score.local_available ? `/tablet/${kind}/${id}` : apiUrl(`/api/${kind}/${id}`);
-  const [version, setVersion] = useState(score.prepared_pages?.length ? "prepared" : "original");
+  const [requestedVersion, setVersion] = useState(score.prepared_pages?.length ? "prepared" : "original");
+  const version = requestedVersion === "musicxml" && !score.musicxml_scores?.length
+    ? score.prepared_pages?.length ? "prepared" : "original"
+    : requestedVersion === "prepared" && !score.prepared_pages?.length ? "original" : requestedVersion;
   const [page, setPage] = useState(0);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -50,6 +54,14 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
   const root = useRef<HTMLDivElement>(null);
   const pdfTasks = useRef(new Map<string, pdfjs.PDFDocumentLoadingTask>());
   const lastPreparedPage = useRef(0);
+  const resources = useRef({ prepared: score.prepared_pages?.[0]?.id, musicxml: score.musicxml_scores?.[0]?.id });
+  useEffect(() => {
+    const current = { prepared: score.prepared_pages?.[0]?.id, musicxml: score.musicxml_scores?.[0]?.id };
+    if ((version === "prepared" && resources.current.prepared !== current.prepared)
+        || (version === "musicxml" && resources.current.musicxml !== current.musicxml)) setPage(0);
+    resources.current = current;
+    setVersion(version);
+  }, [score.prepared_pages?.[0]?.id, score.musicxml_scores?.[0]?.id, version]);
   const originals = score.files.flatMap(file =>
     Array.from({ length: file.pages }, (_, index) => ({
       file, number: index + 1, url: sourceUrl("files", file.id), sourceFile: file.id, sourcePage: index,
@@ -65,7 +77,7 @@ function Viewer({ score, onClose }: { score: Score; onClose: () => void }) {
     number: 1, url: sourceUrl("musicxml", sheet.id), sourceFile: "", sourcePage: 0,
   }));
   const pages = version === "musicxml" ? musicxml : version === "prepared" ? prepared : originals;
-  const current = pages[page];
+  const current = pages[Math.min(page, pages.length - 1)];
   const move = (delta: number) => setPage(p => Math.max(0, Math.min(pages.length - 1, p + delta)));
   useEffect(() => {
     const ended = () => {
@@ -246,16 +258,20 @@ function App() {
   const [pendingDelete, setPendingDelete] = useState<{ score: Score; server: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
-  const [pendingReprocess, setPendingReprocess] = useState<{ score: Score; server: string } | null>(null);
+  const [pendingReprocess, setPendingReprocess] = useState<{ score: Score; server: string; requestId: string } | null>(null);
   const [reprocessing, setReprocessing] = useState(false);
   const [reprocessError, setReprocessError] = useState("");
-  const [pendingMusicXML, setPendingMusicXML] = useState<{ score: Score; server: string } | null>(null);
+  const [pendingMusicXML, setPendingMusicXML] = useState<{ score: Score; server: string; requestId: string } | null>(null);
   const [converting, setConverting] = useState(false);
   const [conversionError, setConversionError] = useState("");
   const tabletServer = useRef("");
   const refresh = async () => {
     if (isTablet) { tabletAction("refresh"); return; }
-    try { setScores(await request<Score[]>("/api/documents")); }
+    try {
+      const current = await request<Score[]>("/api/documents");
+      setScores(current);
+      setViewing(previous => previous ? current.find(score => score.id === previous.id) || null : null);
+    }
     catch (e) { setError((e as Error).message); }
     finally { setLoading(false); }
   };
@@ -264,12 +280,13 @@ function App() {
     const receive = (event: Event) => {
       const state = (event as CustomEvent<TabletState<Score>>).detail;
       if (tabletServer.current && tabletServer.current !== state.server) {
-        setSelected(null); setShowUpload(false);
+        setSelected(null); setShowUpload(false); setViewing(null);
       }
       setTabletServer(state.server);
       tabletServer.current = state.server;
       setTablet(state);
       setScores(state.documents);
+      setViewing(previous => previous ? state.documents.find(score => score.id === previous.id) || null : null);
       setError(state.error || "");
       setLoading(false);
       if (!state.online) { setShowUpload(false); setSelected(null); setAvailability(value => value === "server" ? "all" : value); }
@@ -336,32 +353,34 @@ function App() {
   }
   async function reprocessScore() {
     if (!pendingReprocess || reprocessing || deleting || converting || saving || offline) return;
-    const { score, server } = pendingReprocess;
+    const { score, server, requestId } = pendingReprocess;
     if (isTablet && (tabletServer.current !== server || !score.remote_available)) return;
     setReprocessing(true); setReprocessError("");
     try {
-      await request<Score>(`/api/documents/${encodeURIComponent(score.id)}/reprocess`, {
+      const job = await request<BackgroundJob>(`/api/documents/${encodeURIComponent(score.id)}/jobs`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ expected_pages: score.prepared_pages?.map(page => page.id) || [] }),
+        body: JSON.stringify({ kind: "reprocess", request_id: requestId, expected_pages: score.prepared_pages?.map(page => page.id) || [] }),
       });
       if (isTablet && tabletServer.current !== server) return;
-      setSelected(null); setPendingReprocess(null); await refresh();
+      window.dispatchEvent(new CustomEvent("archive-job-queued", { detail: { job, server: isTablet ? server : window.location.origin } }));
+      setSelected(null); setPendingReprocess(null);
     } catch (e) {
       if (!isTablet || tabletServer.current === server) setReprocessError((e as Error).message);
     } finally { setReprocessing(false); }
   }
   async function convertMusicXML() {
     if (!pendingMusicXML || converting || deleting || reprocessing || saving || offline) return;
-    const { score, server } = pendingMusicXML;
+    const { score, server, requestId } = pendingMusicXML;
     if (isTablet && (tabletServer.current !== server || !score.remote_available)) return;
     setConverting(true); setConversionError("");
     try {
-      await request<Score>(`/api/documents/${encodeURIComponent(score.id)}/musicxml`, {
+      const job = await request<BackgroundJob>(`/api/documents/${encodeURIComponent(score.id)}/jobs`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ expected_pages: score.prepared_pages?.map(page => page.id) || [] }),
+        body: JSON.stringify({ kind: "musicxml", request_id: requestId, expected_pages: score.prepared_pages?.map(page => page.id) || [] }),
       });
       if (isTablet && tabletServer.current !== server) return;
-      setSelected(null); setPendingMusicXML(null); await refresh();
+      window.dispatchEvent(new CustomEvent("archive-job-queued", { detail: { job, server: isTablet ? server : window.location.origin } }));
+      setSelected(null); setPendingMusicXML(null);
     } catch (e) {
       if (!isTablet || tabletServer.current === server) setConversionError((e as Error).message);
     } finally { setConverting(false); }
@@ -375,8 +394,10 @@ function App() {
           onClick={() => tabletAction("download", score.id)} title={tablet.busy ? "Downloading…" : "Download for offline reading"}
           aria-label={`Download ${score.title}`}><Icon name="download" /></button>}
   </div>;
-  if (viewing) return <Viewer score={viewing} onClose={() => { setViewing(null); if (isTablet) void refresh(); }} />;
-  return <div className={`app ${isTablet ? "tablet-app" : ""}`}>
+  return <>
+    <JobNotifications server={isTablet ? tablet.server : window.location.origin} enabled={!offline}
+      onChanged={() => { void refresh(); }} />
+    {viewing ? <Viewer score={viewing} onClose={() => { setViewing(null); void refresh(); }} /> : <div className={`app ${isTablet ? "tablet-app" : ""}`}>
     <aside className="sidebar">
       <a className="brand" href="/">
         <svg className="brand-mark" viewBox="0 0 40 72" fill="none" stroke="currentColor"
@@ -479,12 +500,12 @@ function App() {
       </form>
       {selected.files.length > 0 && selected.files.every(file => file.media_type !== "application/pdf") && <button className="wide server-delete"
         type="button" disabled={saving || deleting || reprocessing || converting} onClick={() => {
-          setReprocessError(""); setPendingReprocess({ score: selected, server: isTablet ? tablet.server : "" });
+          setReprocessError(""); setPendingReprocess({ score: selected, server: isTablet ? tablet.server : "", requestId: newRequestId() });
         }}>Reprocess photographs…</button>}
       {(selected.prepared_pages?.length || 0) > 0 && <>
         <button className="wide server-delete" type="button"
           disabled={saving || deleting || reprocessing || converting || !selected.omr_available}
-          onClick={() => { setConversionError(""); setPendingMusicXML({ score: selected, server: isTablet ? tablet.server : "" }); }}>
+          onClick={() => { setConversionError(""); setPendingMusicXML({ score: selected, server: isTablet ? tablet.server : "", requestId: newRequestId() }); }}>
           Convert to MusicXML…
         </button>
         {!selected.omr_available && <p className="hint">MusicXML conversion requires Audiveris to be configured on the server.</p>}
@@ -500,7 +521,8 @@ function App() {
       onCancel={() => { if (!reprocessing) setPendingReprocess(null); }} onConfirm={() => void reprocessScore()} />}
     {pendingMusicXML && <MusicXMLConfirmation title={pendingMusicXML.score.title} busy={converting} error={conversionError}
       onCancel={() => { if (!converting) setPendingMusicXML(null); }} onConfirm={() => void convertMusicXML()} />}
-  </div>;
+  </div>}
+  </>;
 }
 
 createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);

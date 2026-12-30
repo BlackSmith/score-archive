@@ -126,9 +126,12 @@ public class MainActivity extends Activity {
                         : path.endsWith(".png") ? "image/png" : "text/html";
                     Map<String, String> headers = new LinkedHashMap<>();
                     headers.put("Cache-Control", "no-store");
+                    String websocketOrigin = Uri.parse(server).buildUpon()
+                            .scheme(server.startsWith("https:") ? "wss" : "ws")
+                            .path("").query(null).fragment(null).build().toString();
                     headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self'; "
                         + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: " + server + "; "
-                        + "connect-src 'self' " + server + "; worker-src 'self' blob:; "
+                        + "connect-src 'self' " + server + " " + websocketOrigin + "; worker-src 'self' blob:; "
                         + "frame-src 'none'; object-src 'none'; base-uri 'none'");
                     return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, getAssets().open(asset));
                 } catch (Exception exception) { return response(404, "Not Found"); }

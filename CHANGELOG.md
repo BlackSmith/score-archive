@@ -4,6 +4,13 @@
 
 ### Added
 
+- Queue photo reprocessing and MusicXML conversion as durable FIFO tasks. Return
+  immediately, serialize processing across app workers, and publish WebSocket
+  status updates with reconnecting HTTP fallback and dismissible result notices.
+- Preserve waiting tasks across restarts, report interrupted tasks, deduplicate
+  submission retries and commit successful task status atomically with outputs.
+- Allow the NAS updater to select a commit-specific published image and verify
+  its revision before replacing the running application.
 - Add opt-in local Audiveris transcription of prepared scores to MusicXML, with
   confirmed conversion, bounded processing, safe XML/MXL import, atomic export
   replacement and concurrent document-change protection.
@@ -12,11 +19,23 @@
   fallback and Android offline snapshots. Reprocessing invalidates old server exports.
 - Document optional Audiveris installation and an amd64 Docker image extension;
   keep the standard image and image-only workflows independent of OMR.
+- Make the headless OMR image installable in a slim container by creating required
+  XDG menu/MIME directories. Add a NAS update script that extends a verified GHCR
+  image digest, preserves deployment credentials/mounts, and recreates only the app.
 
 - Recheck each retained prepared page after fragment removal, correct confident
   upside-down text, apply bounded fine deskew, and rerun automatic cropping with
   rotation-fill exclusion and safety margins. Keep originals and existing explicit
   manual recipes unchanged; leave uncertain rotations unchanged.
+
+### Fixed
+
+- Prevent OMR PDF rasterization from enlarging prepared images past Audiveris'
+  pixel limit; use explicit 300-DPI page dimensions and an 18-megapixel ceiling.
+- Preserve faint photographed staff lines in OMR thresholding and supply the
+  legacy-compatible Czech/English OCR data required by Audiveris 5.11.0.
+- Log a bounded OMR failure diagnostic and distinguish Java heap exhaustion
+  without exposing internal engine traces to clients.
 
 ## [0.4.3] - 2026-12-28
 

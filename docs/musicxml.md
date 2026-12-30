@@ -10,7 +10,10 @@ notes. The original and prepared images remain the reference.
 2. Save pending metadata edits, then choose **Convert to MusicXML…** in score
    details and confirm. This is a separate, explicit server operation: uploads
    and reprocessing do not automatically start an expensive OMR job.
-3. After successful conversion, open the score and select **MusicXML** in the
+3. Confirmation queues a server task immediately. The **Server tasks** bar shows
+   its queue position, processing, completion or a failure reason. You can close
+   the dialog or browser; processing continues. After successful conversion,
+   open the score and select **MusicXML** in the
    version selector. Original and Prepared remain available. Notation is rendered
    locally with bundled OpenSheetMusicDisplay; no CDN or remote score service is used.
 4. Scroll through an exported score. If Audiveris detected several movements,
@@ -39,6 +42,54 @@ provided by the web UI, not the Android WebView.
 
 ## Configure Audiveris
 
+### Background processing and proxy configuration
+
+Reprocessing and conversion share a database-backed FIFO queue. A single worker
+per shared archive directory processes one task at a time; all application
+processes must use the same database and `DATA_DIR`. A filesystem election lock
+prevents concurrent queue workers. Waiting tasks survive restart; an interrupted
+running task is marked failed rather than silently retried. Outputs and successful
+task status are committed together. Existing synchronous conversion/reprocess
+endpoints remain available for older clients.
+
+The UI submits `POST /api/documents/{id}/jobs` with `kind` (`reprocess` or
+`musicxml`), a UUID `request_id`, and the currently displayed `expected_pages`.
+Retries must reuse the request ID. HTTP 202 returns the job. Inspect
+`GET /api/jobs` (all active and the latest 50 finished tasks) or `GET /api/jobs/{id}`.
+At most 200 tasks may be active. A changed/deleted score fails safely; tasks
+submitted behind another task for the same score use its successful output state.
+A failed predecessor blocks its dependents. Task history survives score deletion.
+
+`/api/jobs/ws` publishes full `{"type":"jobs","jobs":[...]}` snapshots when
+status changes and periodic heartbeat frames. Configure your reverse proxy to
+forward WebSocket upgrades, preserve the original Host, and allow heartbeat traffic:
+
+```nginx
+location /api/jobs/ws {
+    proxy_pass http://host.docker.internal:55000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 75s;
+}
+```
+
+Use the actual upstream address of your deployment. No production proxy changes
+are automatic. Without WebSocket forwarding, short HTTP status requests every
+10 seconds still deliver results; recognition never holds the submission request
+open. Notifications are shared across clients, not account-specific (the archive
+currently has no authentication). Dismissal is local to that browser and server.
+Rebuild the Android app to include its WebSocket CSP allowance and the new UI;
+downloaded offline snapshots still need explicit refresh after server conversion.
+
+For a deployment pinned to a completed CI run, set
+`SCORE_ARCHIVE_BASE_IMAGE=ghcr.io/blacksmith/score-archive:sha-<full-commit>` and
+`EXPECTED_REVISION=<full-commit>` when invoking `scripts/deploy/update-omr.sh`.
+The updater verifies the image revision before changing the running application.
+
+### Engine installation
+
 The standard multi-architecture app image does **not** bundle Audiveris. Without
 it, details show a disabled conversion action and a configuration hint; existing
 MusicXML can still be displayed. Installing a new frontend alone does not enable OMR.
@@ -50,6 +101,7 @@ in the same environment as the backend, then set:
 export AUDIVERIS_PATH=/opt/audiveris/bin/Audiveris
 export OMR_JAVA_OPTIONS="-Xmx2g -Djava.awt.headless=true -Dsun.java2d.uiScale=1"
 export TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata
+export OMR_TESSDATA_PREFIX=/opt/audiveris/tessdata
 ```
 
 `AUDIVERIS_PATH` must be a single executable path (or `audiveris` on PATH), not a
@@ -65,8 +117,15 @@ Audiveris -batch -transcribe -export -output <temporary-output> -- <ordered-prep
 ```
 
 The invocation also sets Audiveris' `org.audiveris.omr.text.Language.defaultSpecification`
-to `eng+ces`, matching the archive's English/Czech text OCR. Install both language
-data files in `TESSDATA_PREFIX`.
+to `eng+ces`, matching the archive's English/Czech text OCR. Audiveris 5.11.0
+explicitly uses Tesseract's legacy engine: Debian's LSTM-only language packages
+are insufficient for its text recognition. Install the full `eng` and `ces`
+models from official `tesseract-ocr/tessdata` 4.1.0 in `OMR_TESSDATA_PREFIX`.
+The optional Dockerfile downloads/checksums them into `/opt/audiveris/tessdata`.
+That prefix is applied only to the OMR child process, leaving the archive's normal
+metadata OCR data unchanged.
+For photographed faint staff lines, the temporary OMR input uses an adaptive
+mean coefficient of 0.8 instead of Audiveris' 0.7 default; stored images are unchanged.
 Recognition is local. Configure OCR language data locally if the installation
 would otherwise download it on first use. Check Audiveris licensing (AGPL-3.0)
 and retain its notices/source availability when redistributing an OMR image.
@@ -75,8 +134,12 @@ and retain its notices/source availability when redistributing an OMR image.
 
 `Dockerfile.omr` provides an opt-in extension using the official Audiveris 5.11.0
 Ubuntu 22.04 amd64 installer and its SHA-256. It is not built/published by the
-regular multi-architecture release CI. The optional Docker build has not been
-validated by that CI; test it on the target NAS before adopting it.
+regular multi-architecture release CI. The optional Docker build and headless
+startup have been verified on the amd64 NAS; they are not covered by that CI.
+A complete two-page photographed-score conversion was also verified there with
+network disabled and the source archive mounted read-only.
+The installer needs writable system XDG menu/MIME directories even for a
+headless image; the Dockerfile creates them before package configuration.
 
 Build both images from this matching checkout:
 
@@ -96,13 +159,46 @@ compatible separately installed/built Audiveris and JRE, not this Docker extensi
 Allow several GB of RAM and sufficient temporary disk space. The 2 GB Java heap
 is a cap for Java's heap, not a cap on total container memory.
 
+### Updating the OMR-enabled NAS deployment
+
+The NAS uses the existing Compose file, data/database bind mounts and host port.
+Copy the matching `Dockerfile.omr` and `scripts/deploy/update-omr.sh` into its
+Compose directory. Then run:
+
+```sh
+ssh root@tvserver 'sh /volume1/Docker/score_archiv/update-omr.sh'
+```
+
+The script defaults to `/volume1/Docker/score_archiv` (or accepts another directory
+as its first argument). It pulls GHCR `latest`, builds the OMR extension against
+that image's immutable digest, verifies headless Audiveris startup without network,
+and selects a revision-tagged local image through `SCORE_ARCHIVE_IMAGE` in `.env`.
+Existing credentials/comments and `.env` permissions are preserved.
+Only the app is recreated; the database service and archive mounts are unchanged.
+No database backup, archive reprocessing or transcription is run by this script.
+Check `/api/health` and the public frontend after it completes.
+If the running image is marked with a local repair, the script refuses to replace
+it with the same upstream revision. Publish the repair first, then update from the
+new revision so a local fix is not silently discarded.
+
+Use this script rather than plain `docker compose pull`: the selected OMR image
+is locally built and is not published to GHCR. Regular app images remain available
+under their original GHCR tags; the script never retags an extended image as a
+GHCR image or changes the upstream `latest` tag.
+
 ## Limits and failure handling
 
 - One OMR subprocess at a time across workers sharing `DATA_DIR`; other requests
   receive 409 and can retry later. Reading/uploading images remains independent.
 - 1–50 ordered prepared pages, at most 250 MB of input. PDFs are supported through
   their explicitly prepared pages, never by bypassing preparation.
+- PDF book dimensions explicitly target Audiveris' 300-DPI rasterization rather
+  than inheriting PNG DPI metadata. Ordinary pages retain their pixel dimensions;
+  larger pages are bounded to 18 megapixels, below the engine's 20-megapixel limit.
+  This affects only the temporary OMR input, never stored originals/prepared PNGs.
 - Ten-minute subprocess timeout, then kill the child process group.
+- Failed or timed-out subprocesses log a bounded diagnostic tail to backend logs.
+  Java heap exhaustion is reported separately; raw engine traces are not sent to clients.
 - Up to 20 exported scores, 10 MB per XML and 20 MB combined. Compressed `.mxl`
   is read with bounded entries/uncompressed sizes and no disk extraction.
 - Validate partwise XML without external entities; remove DTDs and external

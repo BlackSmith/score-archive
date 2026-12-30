@@ -1,4 +1,5 @@
 import fcntl
+import asyncio
 import hashlib
 import io
 import json
@@ -6,12 +7,14 @@ import logging
 import os
 import re
 import uuid
+from typing import Literal
+from urllib.parse import urlsplit
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pymupdf
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +27,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from backend.preparation import FileRecipe, PageRecipe, automatic_recipe, prepare_page, recognize_metadata, source_image
 from backend import musicxml
+from backend.jobs import JobQueue
 
 DATA = Path(os.environ.get("DATA_DIR", "data")).resolve()
 DATA.mkdir(parents=True, exist_ok=True)
@@ -103,6 +107,26 @@ class MusicXMLScore(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class BackgroundJob(Base):
+    __tablename__ = "background_jobs"
+    sequence: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(36), unique=True)
+    request_id: Mapped[str] = mapped_column(String(36), unique=True)
+    # No document FK: task history survives document deletion.
+    document_id: Mapped[str] = mapped_column(String(36), index=True)
+    title: Mapped[str] = mapped_column(String(300))
+    kind: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+    request_options: Mapped[str] = mapped_column(Text)
+    input_state: Mapped[str] = mapped_column(Text)
+    result_state: Mapped[str | None] = mapped_column(Text)
+    depends_on: Mapped[str | None] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 def session():
     with Session(engine) as db:
         yield db
@@ -111,7 +135,13 @@ def session():
 @asynccontextmanager
 async def lifespan(app):
     Base.metadata.create_all(engine)
-    yield
+    app.state.jobs = JobQueue(engine, DATA, BackgroundJob, job_state, validate_job, execute_job)
+    if os.environ.get("JOB_WORKER_ENABLED", "1") != "0":
+        app.state.jobs.start()
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(app.state.jobs.stop)
 
 
 app = FastAPI(title="Score Archive", lifespan=lifespan)
@@ -424,6 +454,10 @@ class ReprocessOptions(BaseModel):
 
 @app.post("/api/documents/{document_id}/reprocess")
 def reprocess_document(document_id: str, options: ReprocessOptions | None = None, db: Session = Depends(session)):
+    return _reprocess_document(document_id, options, db)
+
+
+def _reprocess_document(document_id, options, db, on_success=None):
     doc = db.get(Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found.")
@@ -493,6 +527,9 @@ def reprocess_document(document_id: str, options: ReprocessOptions | None = None
     db.flush()
     db.expire(doc, ["prepared_pages"])
     response = describe(doc)
+    if on_success:
+        on_success(db)
+        db.flush()
     with archive_files():
         write_blobs(blobs)
         db.commit()
@@ -502,6 +539,10 @@ def reprocess_document(document_id: str, options: ReprocessOptions | None = None
 
 @app.post("/api/documents/{document_id}/musicxml")
 def convert_musicxml(document_id: str, options: ReprocessOptions | None = None, db: Session = Depends(session)):
+    return _convert_musicxml(document_id, options, db)
+
+
+def _convert_musicxml(document_id, options, db, on_success=None):
     doc = db.get(Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found.")
@@ -562,11 +603,107 @@ def convert_musicxml(document_id: str, options: ReprocessOptions | None = None, 
         db.flush()
         db.expire(doc, ["musicxml_scores"])
         response = describe(doc)
+        if on_success:
+            on_success(db)
+            db.flush()
         with archive_files():
             write_blobs(blobs)
             db.commit()
             remove_unreferenced_blobs(db, old_digests)
         return response
+
+
+def job_state(db, document_id):
+    doc = db.get(Document, document_id)
+    if not doc:
+        raise HTTPException(404, "The score was deleted before processing could finish.")
+    db.refresh(doc, ["files", "prepared_pages", "musicxml_scores"])
+    return {
+        "files": [[f.id, f.digest, f.media_type, f.pages] for f in doc.files],
+        "prepared": [[p.id, p.digest] for p in doc.prepared_pages],
+        "musicxml": [[s.id, s.digest] for s in doc.musicxml_scores],
+    }
+
+
+def validate_job(db, document_id, kind, expected_pages, predecessor):
+    state = job_state(db, document_id)
+    doc = db.get(Document, document_id)
+    if expected_pages is not None and expected_pages != [p[0] for p in state["prepared"]]:
+        raise HTTPException(409, "Prepared pages changed. Refresh the score before submitting a task.")
+    if kind == "reprocess":
+        if not state["files"] or any(f[2] == "application/pdf" for f in state["files"]):
+            raise HTTPException(422, "Automatic reprocessing supports image-only documents.")
+    else:
+        if not musicxml.executable():
+            raise HTTPException(503, "MusicXML conversion requires Audiveris on the server.")
+        if not state["prepared"] and not (predecessor and predecessor.kind == "reprocess"):
+            raise HTTPException(422, "Prepare pages before converting to MusicXML.")
+        if len(state["prepared"]) > musicxml.MAX_OMR_PAGES:
+            raise HTTPException(422, "MusicXML conversion supports at most 50 prepared pages.")
+    return doc.work.title, state
+
+
+def execute_job(kind, document_id, expected_state, complete):
+    with Session(engine) as db:
+        if job_state(db, document_id) != expected_state:
+            raise HTTPException(409, "The score changed after this task was queued. Refresh and submit it again.")
+        options = ReprocessOptions(expected_pages=[p[0] for p in expected_state["prepared"]])
+        operation = _reprocess_document if kind == "reprocess" else _convert_musicxml
+        operation(document_id, options, db, on_success=complete)
+
+
+class JobOptions(ReprocessOptions):
+    kind: Literal["reprocess", "musicxml"]
+    request_id: uuid.UUID = Field(default_factory=uuid.uuid4)
+
+
+@app.post("/api/documents/{document_id}/jobs", status_code=202)
+def enqueue_job(document_id: uuid.UUID, options: JobOptions):
+    return app.state.jobs.submit(str(document_id), options.kind,
+                                 [str(id) for id in options.expected_pages] if options.expected_pages is not None else None,
+                                 str(options.request_id))
+
+
+@app.get("/api/jobs")
+def background_jobs():
+    return {"jobs": app.state.jobs.list()}
+
+
+@app.get("/api/jobs/{job_id}")
+def background_job(job_id: uuid.UUID):
+    return app.state.jobs.get(str(job_id))
+
+
+@app.websocket("/api/jobs/ws")
+async def job_updates(websocket: WebSocket):
+    origin = websocket.headers.get("origin")
+    if origin and origin != "https://offline.scorearchive.invalid":
+        try:
+            parsed = urlsplit(origin)
+            allowed = parsed.scheme in ("http", "https") and parsed.netloc == websocket.headers.get("host")
+        except ValueError:
+            allowed = False
+        if not allowed:
+            await websocket.close(code=1008)
+            return
+    await websocket.accept()
+    previous, heartbeat = None, 0
+    try:
+        while True:
+            snapshot = await asyncio.to_thread(app.state.jobs.list)
+            serialized = json.dumps(snapshot)
+            if serialized != previous:
+                await websocket.send_json({"type": "jobs", "jobs": snapshot})
+                previous, heartbeat = serialized, 0
+            elif heartbeat >= 15:
+                await websocket.send_json({"type": "ping"})
+                heartbeat = 0
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=1)
+            except TimeoutError:
+                heartbeat += 1
+    except WebSocketDisconnect:
+        pass
 
 
 @app.get("/api/musicxml/{score_id}")
