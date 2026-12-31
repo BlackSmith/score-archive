@@ -159,9 +159,7 @@ def seed(base_url, state_file):
     require(reprocessed["title"] == title, "Reprocessing overwrote manually saved metadata.")
     require(len(reprocessed["prepared_pages"]) == 1, "Reprocessing did not create prepared output.")
     require(reprocessed["musicxml_scores"] == [], "Unconverted scores must not expose MusicXML outputs.")
-    require(isinstance(reprocessed["omr_available"], bool), "OMR availability is missing from score metadata.")
-    if not reprocessed["omr_available"]:
-        request(base_url, f'/api/documents/{document["id"]}/musicxml', method="POST", status=503)
+    require(reprocessed["omr_available"] is True, "The standard image must include Audiveris.")
     request(base_url, f"/api/prepared-pages/{previous_prepared_id}", status=404)
     document = reprocessed
     prepared_id = document["prepared_pages"][0]["id"]

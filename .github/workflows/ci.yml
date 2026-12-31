@@ -198,6 +198,12 @@ jobs:
           languages="$(docker compose exec -T app tesseract --list-langs)"
           grep -qx 'eng' <<< "$languages"
           grep -qx 'ces' <<< "$languages"
+      - name: Verify bundled headless Audiveris without network access
+        run: |
+          docker run --rm --network none --entrypoint /opt/audiveris/bin/Audiveris \
+            "$CI_IMAGE" -batch -version
+          docker compose exec -T app python -c \
+            'from backend import musicxml; from pathlib import Path; import os; assert musicxml.executable(); assert all((Path(os.environ["OMR_TESSDATA_PREFIX"]) / (lang + ".traineddata")).is_file() for lang in ("eng", "ces"))'
       - name: Verify frontend, imports, preparation and upload replay
         run: python3 scripts/ci/container_smoke.py --base-url http://127.0.0.1:5000 --state-file ci-reports/smoke-state.json
       - name: Restart the app and verify PostgreSQL and file persistence

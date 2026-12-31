@@ -90,9 +90,34 @@ The updater verifies the image revision before changing the running application.
 
 ### Engine installation
 
-The standard multi-architecture app image does **not** bundle Audiveris. Without
-it, details show a disabled conversion action and a configuration hint; existing
-MusicXML can still be displayed. Installing a new frontend alone does not enable OMR.
+The standard multi-architecture app image includes Audiveris 5.11.0, a native
+Java 25 runtime and legacy-compatible Czech/English OCR data on both AMD64 and
+ARM64. Normal image updates retain conversion support; no local OMR extension
+is needed. CI verifies headless startup without network access and requires
+`omr_available` in the container API smoke test.
+
+The checksum-verified official release package supplies unmodified Java resources
+and native OCR JARs for both architectures. Its AMD64 launcher and bundled JVM are
+not used: `docker/audiveris` launches the application with the target platform's
+Temurin JVM. The release's classes require Java 25, not Java 17 or 21.
+The image retains upstream copyright information and a corresponding-source link
+under `/opt/audiveris/share/doc`.
+
+For Docker, use the normal update procedure:
+
+```sh
+docker compose pull app
+docker compose up -d --no-deps app
+```
+
+If `.env` still selects a legacy local `score-archive:omr-*` image through
+`SCORE_ARCHIVE_IMAGE`, change only that value to
+`ghcr.io/blacksmith/score-archive:latest` first. Preserve credentials and archive
+mounts; do not remove volumes. Allow several GB of RAM and sufficient temporary
+disk space. The 2 GB Java heap is not a total container-memory limit.
+
+For a non-Docker Python installation, Audiveris remains an external prerequisite.
+Without it, the conversion action is disabled; existing MusicXML can still be read.
 
 Install [Audiveris from its official repository](https://github.com/Audiveris/audiveris)
 in the same environment as the backend, then set:
@@ -121,7 +146,7 @@ to `eng+ces`, matching the archive's English/Czech text OCR. Audiveris 5.11.0
 explicitly uses Tesseract's legacy engine: Debian's LSTM-only language packages
 are insufficient for its text recognition. Install the full `eng` and `ces`
 models from official `tesseract-ocr/tessdata` 4.1.0 in `OMR_TESSDATA_PREFIX`.
-The optional Dockerfile downloads/checksums them into `/opt/audiveris/tessdata`.
+The standard Docker build downloads/checksums them into `/opt/audiveris/tessdata`.
 That prefix is applied only to the OMR child process, leaving the archive's normal
 metadata OCR data unchanged.
 For photographed faint staff lines, the temporary OMR input uses an adaptive
@@ -130,9 +155,10 @@ Recognition is local. Configure OCR language data locally if the installation
 would otherwise download it on first use. Check Audiveris licensing (AGPL-3.0)
 and retain its notices/source availability when redistributing an OMR image.
 
-### Optional amd64 Docker extension
+### Legacy amd64 Docker extension
 
-`Dockerfile.omr` provides an opt-in extension using the official Audiveris 5.11.0
+`Dockerfile.omr` is retained for older application images that lack Audiveris.
+It is no longer needed for the current standard image. It uses the official Audiveris 5.11.0
 Ubuntu 22.04 amd64 installer and its SHA-256. It is not built/published by the
 regular multi-architecture release CI. The optional Docker build and headless
 startup have been verified on the amd64 NAS; they are not covered by that CI.
@@ -181,8 +207,10 @@ If the running image is marked with a local repair, the script refuses to replac
 it with the same upstream revision. Publish the repair first, then update from the
 new revision so a local fix is not silently discarded.
 
-Use this script rather than plain `docker compose pull`: the selected OMR image
-is locally built and is not published to GHCR. Regular app images remain available
+For legacy OMR images, use this script rather than plain `docker compose pull`:
+the selected OMR image is locally built and is not published to GHCR.
+For current standard images, use the normal update procedure above instead.
+Regular app images remain available
 under their original GHCR tags; the script never retags an extended image as a
 GHCR image or changes the upstream `latest` tag.
 

@@ -32,10 +32,12 @@ is reused; repository URLs and dependency versions are unchanged.
 
 The container smoke test verifies the built web entry point, tablet CORS,
 imports, prepared pages, unchanged original bytes, idempotent upload retries,
-metadata editing, image reprocessing, optional-OMR availability/fallback and deletion without upload resurrection.
+metadata editing, image reprocessing, bundled-OMR availability and deletion without upload resurrection.
 It restarts the app and then verifies PostgreSQL metadata and
 files again. It also checks the non-root runtime user and English/Czech Tesseract
-languages.
+languages. The standard image must include Audiveris and its Czech/English legacy
+models. Headless startup is checked offline as the non-root runtime user; each
+platform's Docker build also runs the bundled engine's version check.
 
 Tests use a uniquely named disposable Compose project. Containers and its named
 volumes are removed even after failure. The CI database password is a public

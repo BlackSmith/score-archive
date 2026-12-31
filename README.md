@@ -277,7 +277,8 @@ An optional third level transcribes prepared pages with local Audiveris.
 Use **Score details → Convert to MusicXML…**; after success choose **MusicXML**
 alongside Original/Prepared in the reader, or download the export on the web for
 editing in a notation editor. Recognition errors require review. The standard
-image does not include Audiveris; see [setup, usage and limits](docs/musicxml.md).
+AMD64 and ARM64 images include Audiveris and Czech/English OCR data; no separate
+OMR image is required. See [setup, usage and limits](docs/musicxml.md).
 Existing Android downloads must be refreshed to include new transcriptions.
 
 ## Next milestones

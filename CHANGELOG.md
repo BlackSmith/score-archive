@@ -4,6 +4,10 @@
 
 ### Added
 
+- Include Audiveris 5.11.0, a platform-native Java 25 runtime and checksum-pinned
+  Czech/English legacy OCR models in standard AMD64 and ARM64 images. Verify
+  headless startup during image builds and offline in CI; require OMR availability
+  in the container API smoke test. Separate OMR images are no longer required.
 - Queue photo reprocessing and MusicXML conversion as durable FIFO tasks. Return
   immediately, serialize processing across app workers, and publish WebSocket
   status updates with reconnecting HTTP fallback and dismissible result notices.

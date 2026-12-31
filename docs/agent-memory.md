@@ -94,8 +94,17 @@
 - MusicXML is an optional third level: explicit confirmed POST
   `/api/documents/{id}/musicxml` uses all ordered prepared PNGs as one PDF book for
   local Audiveris. No automatic OMR on upload/reprocess. Configure AUDIVERIS_PATH;
-  standard images do not bundle it. Optional Dockerfile.omr uses official 5.11.0
-  amd64 installer + pinned checksum (not part of regular multiarch CI).
+  standard AMD64/ARM64 images bundle it. `docker/fetch-audiveris.py` extracts
+  unmodified app resources and both native OCR architectures from the checksum-
+  pinned official 5.11.0 package; discard its x86 launcher/JRE. The Java classes
+  are version 69 and require Java 25. Copy a target-platform Temurin 25 JRE and
+  launch through `docker/audiveris`. Retain upstream copyright/source notices.
+  Headless startup is checked during each platform build and offline in CI;
+  container HTTP smoke requires omr_available=true. Dockerfile.omr/update-omr.sh
+  remain legacy helpers, unnecessary for current standard-image updates.
+  The standard AMD64 build and offline non-root runtime/API availability were
+  verified in an isolated container without archive mounts. NAS BuildKit cannot
+  execute ARM64; ARM64 runtime validation relies on the multi-platform CI build.
   Headless Java also needs `-Dsun.java2d.uiScale=1` to avoid GTK discovery even in
   batch mode. Pass Language.defaultSpecification=eng+ces; install both traineddata
   files locally via TESSDATA_PREFIX. One DATA_DIR/.omr.lock across workers, 50 pages/250 MB input, 600s
